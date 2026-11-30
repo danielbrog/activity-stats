@@ -1,14 +1,5 @@
 import type { ApiEvent } from '../lambda/shared';
 
-process.env.TABLE_NAME = 'test-table';
-process.env.BUCKET_NAME = 'test-bucket';
-process.env.SEGMENTS_TABLE_NAME = 'test-segments';
-process.env.USAGE_TABLE_NAME = 'test-usage';
-process.env.AWS_REGION = 'us-east-1';
-// The SDK clients want credentials to exist; these never reach AWS (every call is mocked).
-process.env.AWS_ACCESS_KEY_ID = 'test-access-key';
-process.env.AWS_SECRET_ACCESS_KEY = 'test-secret';
-
 export const USER = '11111111-aaaa-bbbb-cccc-000000000001';
 export const RIDE_ID = '6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b';
 export const SEGMENT_ID = '2b7e4c1d-9a8f-4e3b-b6c5-0d1e2f3a4b5c';

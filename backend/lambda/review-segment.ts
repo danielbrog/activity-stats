@@ -10,6 +10,8 @@ import { ApiEvent, ApiResult, error, json, pathIdOf, requireEnv, userIdOf } from
 import { claimDaily, dailyLimitReached, EDITS, SUBMITS } from './usage';
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const TABLE = requireEnv('SEGMENTS_TABLE_NAME');
+const USAGE_TABLE = requireEnv('USAGE_TABLE_NAME');
 
 /**
  * Why DynamoDB may cancel a transaction for a moment (a double tap, or a rename syncing at the
@@ -45,14 +47,13 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
   if (!action) return error(404, 'Unknown route');
 
   const count = action === 'submit' ? SUBMITS : EDITS;
-  const limited = await claimDaily(db, requireEnv('USAGE_TABLE_NAME'), userId, count);
+  const limited = await claimDaily(db, USAGE_TABLE, userId, count);
   if (limited) return dailyLimitReached(count, limited.resetsAt);
 
-  const table = requireEnv('SEGMENTS_TABLE_NAME');
-  return action === 'submit' ? submit(table, userId, segmentId) : withdraw(table, userId, segmentId);
+  return action === 'submit' ? submit(userId, segmentId) : withdraw(userId, segmentId);
 };
 
-async function submit(table: string, userId: string, segmentId: string): Promise<ApiResult> {
+async function submit(userId: string, segmentId: string): Promise<ApiResult> {
   const now = Date.now();
   const sk = reviewKey(segmentId);
   try {
@@ -62,7 +63,7 @@ async function submit(table: string, userId: string, segmentId: string): Promise
           {
             // deletedAt is stored as null on a live segment, so "not deleted" is missing or NULL.
             ConditionCheck: {
-              TableName: table,
+              TableName: TABLE,
               Key: { userId, sk: segmentKey(segmentId) },
               ConditionExpression: 'attribute_exists(sk) AND (attribute_not_exists(deletedAt) OR attribute_type(deletedAt, :null))',
               ExpressionAttributeValues: { ':null': 'NULL' },
@@ -70,7 +71,7 @@ async function submit(table: string, userId: string, segmentId: string): Promise
           },
           {
             Update: {
-              TableName: table,
+              TableName: TABLE,
               Key: { userId, sk },
               UpdateExpression:
                 'SET #status = :submitted, submittedAt = :now, queue = :submitted, syncedAt = :now ' +
@@ -101,11 +102,11 @@ async function submit(table: string, userId: string, segmentId: string): Promise
   return json(200, segmentItemToApi({ sk, status: 'SUBMITTED', submittedAt: now, syncedAt: now }));
 }
 
-async function withdraw(table: string, userId: string, segmentId: string): Promise<ApiResult> {
+async function withdraw(userId: string, segmentId: string): Promise<ApiResult> {
   try {
     const result = await db.send(
       new UpdateCommand({
-        TableName: table,
+        TableName: TABLE,
         Key: { userId, sk: reviewKey(segmentId) },
         UpdateExpression: 'SET #status = :private, syncedAt = :now REMOVE queue',
         ConditionExpression: '#status = :submitted',

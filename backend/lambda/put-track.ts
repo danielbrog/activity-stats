@@ -7,6 +7,8 @@ import { claimRideSlot, rideLimitReached } from './usage';
 
 const s3 = new S3Client({});
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const BUCKET = requireEnv('BUCKET_NAME');
+const USAGE_TABLE = requireEnv('USAGE_TABLE_NAME');
 
 /**
  * PUT /activities/{id}/track: saves the ride's track file. The app sends the gzipped file as
@@ -33,12 +35,12 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
   const parsed = parseTrack(Buffer.from(body, 'base64'));
   if (!parsed.ok) return error(parsed.status, parsed.message);
 
-  const limited = await claimRideSlot(db, requireEnv('USAGE_TABLE_NAME'), userId, activityId);
+  const limited = await claimRideSlot(db, USAGE_TABLE, userId, activityId);
   if (limited) return rideLimitReached(limited.resetsAt);
 
   await s3.send(
     new PutObjectCommand({
-      Bucket: requireEnv('BUCKET_NAME'),
+      Bucket: BUCKET,
       Key: trackKey(userId, activityId),
       Body: parsed.gzipped,
       ContentType: TRACK_CONTENT_TYPE,

@@ -5,6 +5,8 @@ import { pathIdOf, ApiEvent, ApiResult, error, json, requireEnv, userIdOf } from
 import { claimDaily, dailyLimitReached, EDITS } from './usage';
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const TABLE = requireEnv('SEGMENTS_TABLE_NAME');
+const USAGE_TABLE = requireEnv('USAGE_TABLE_NAME');
 
 /**
  * PUT /segments/{id}: saves a personal segment for the signed-in user (its `SEG#<id>` item
@@ -28,17 +30,16 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
   const parsed = parseSegment(event.body, event.isBase64Encoded);
   if (!parsed.ok) return error(400, parsed.message);
 
-  const limited = await claimDaily(db, requireEnv('USAGE_TABLE_NAME'), userId, EDITS);
+  const limited = await claimDaily(db, USAGE_TABLE, userId, EDITS);
   if (limited) return dailyLimitReached(EDITS, limited.resetsAt);
 
-  const table = requireEnv('SEGMENTS_TABLE_NAME');
   const sk = segmentKey(segmentId);
   const segment = parsed.value;
   const syncedAt = Date.now();
   try {
     await db.send(
       new PutCommand({
-        TableName: table,
+        TableName: TABLE,
         Item: { ...segment, userId, sk, syncedAt },
         ConditionExpression:
           'attribute_not_exists(sk) OR (updatedAt <= :updatedAt AND #path = :path AND sport = :sport)',
@@ -51,7 +52,7 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
     if (!(e instanceof ConditionalCheckFailedException)) throw e;
     // An up-to-date read: the copy that just won must come back, not an older one. There are
     // no hard deletes, so a failed condition always has a stored copy behind it.
-    const stored = (await db.send(new GetCommand({ TableName: table, Key: { userId, sk }, ConsistentRead: true }))).Item;
+    const stored = (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, sk }, ConsistentRead: true }))).Item;
     if (!stored) throw new Error(`Condition failed but ${sk} is missing`);
     const current = segmentItemToApi(stored);
     if (stored.path !== segment.path || stored.sport !== segment.sport) {
