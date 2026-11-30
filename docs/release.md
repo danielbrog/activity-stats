@@ -52,6 +52,8 @@ use them, after you approve the run.
    Then, one at a time, pasting each value from `keystore.properties` and `local.properties`:
    `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`, `MAPS_API_KEY`, `COGNITO_DOMAIN`,
    `COGNITO_CLIENT_ID`, `SYNC_API_URL`, each as `gh secret set <NAME> --env release`.
+   The last three are the **prod** stack's outputs (`ActivityStats` in the prod account, see
+   [`backend/README.md`](../backend/README.md#stages)), never staging's.
 3. Add the certificate fingerprint as a variable (it's public, not a secret): the `SHA-256`
    line under `Variant: release` in `./gradlew :app:signingReport`.
 
