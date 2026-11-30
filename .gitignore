@@ -1,12 +1,10 @@
 *.iml
 .gradle
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
+# Kotlin's build cache (Kotlin 2.x)
+.kotlin/
+# Android Studio's project settings: personal to each PC. Code style is shared through
+# .editorconfig and ktlint instead.
+/.idea/
 .DS_Store
 /build
 /captures
