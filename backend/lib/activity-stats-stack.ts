@@ -16,10 +16,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
-
-/** Where Cognito's sign-in page sends the user back to: the Android app's own link scheme. */
-export const SIGN_IN_CALLBACK = 'com.danielbrog.activitystats://auth/callback';
-export const SIGN_OUT_CALLBACK = 'com.danielbrog.activitystats://auth/signout';
+import { Stage } from './stage';
 
 /** The index the sync pull reads: a user's rides ordered by when the server last saved them. */
 export const SYNCED_AT_INDEX = 'bySyncedAt';
@@ -31,11 +28,13 @@ export const REVIEW_QUEUE_INDEX = 'reviewQueue';
 export const MONTHLY_BUDGET_USD = 5;
 
 export interface ActivityStatsStackProps extends StackProps {
+  /** Which copy of the backend this is (lib/stage.ts). */
+  readonly stage: Stage;
   /**
-   * Where alarm and budget emails go. Passed in at deploy time (see bin/app.ts) rather than
-   * written in the code, so the address never lands in git.
+   * Where alarm and budget emails go; required when the stage has alerts. Passed in at deploy
+   * time (see bin/app.ts) rather than written in the code, so the address never lands in git.
    */
-  readonly alarmEmail: string;
+  readonly alarmEmail?: string;
 }
 
 /**
@@ -45,14 +44,19 @@ export interface ActivityStatsStackProps extends StackProps {
  * - S3: one private, gzipped track file per ride, reached only through short-lived links.
  * - An HTTP API whose every route needs a valid Cognito token, in front of four Lambdas.
  *
- * - Alarms and a monthly budget that email when something breaks or costs climb.
+ * - Alarms and a monthly budget that email when something breaks or costs climb (prod only).
  *
- * Everything bills per request. Accounts, rides and track files are kept if the stack is
- * ever deleted (RemovalPolicy.RETAIN), so a mistaken `cdk destroy` can't lose them.
+ * Everything bills per request. In prod, accounts, rides and track files are kept if the stack
+ * is ever deleted (RemovalPolicy.RETAIN), so a mistaken `cdk destroy` can't lose them. In
+ * staging, deleting the stack deletes everything.
  */
 export class ActivityStatsStack extends Stack {
   constructor(scope: Construct, id: string, props: ActivityStatsStackProps) {
     super(scope, id, props);
+    const { stage } = props;
+    // Kept data: protected from deletion, backed up, and left behind if the stack is deleted.
+    const keep = stage.keepData;
+    const removalPolicy = keep ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
 
     // --- Accounts ---
     // 'UsersV2': the original pool ('Users') was deleted outside CDK, and a new id is what
@@ -68,14 +72,14 @@ export class ActivityStatsStack extends Stack {
       passwordPolicy: { minLength: 8, requireLowercase: true, requireDigits: true, requireUppercase: false, requireSymbols: false },
       accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
       featurePlan: cognito.FeaturePlan.LITE,
-      deletionProtection: true,
-      removalPolicy: RemovalPolicy.RETAIN,
+      deletionProtection: keep,
+      removalPolicy,
     });
 
     // Cognito's hosted sign-in page. The prefix must be unique across AWS, and riders see it in
     // the address bar, so it names the app rather than the AWS account.
     const domain = userPool.addDomain('SignInDomain', {
-      cognitoDomain: { domainPrefix: 'activity-stats-auth' },
+      cognitoDomain: { domainPrefix: stage.signInDomainPrefix },
     });
 
     // The Android app: a public client (no secret, since an app can't keep one), signing in
@@ -86,8 +90,8 @@ export class ActivityStatsStack extends Stack {
       oAuth: {
         flows: { authorizationCodeGrant: true },
         scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL, cognito.OAuthScope.PROFILE],
-        callbackUrls: [SIGN_IN_CALLBACK],
-        logoutUrls: [SIGN_OUT_CALLBACK],
+        callbackUrls: [stage.signInCallback],
+        logoutUrls: [stage.signOutCallback],
       },
       supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
       preventUserExistenceErrors: true,
@@ -102,9 +106,9 @@ export class ActivityStatsStack extends Stack {
       partitionKey: { name: 'userId', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'activityId', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
-      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
-      deletionProtection: true,
-      removalPolicy: RemovalPolicy.RETAIN,
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: keep },
+      deletionProtection: keep,
+      removalPolicy,
     });
     // syncedAt is stamped by the server on every save, so "changed since" never depends on
     // a phone's clock. updatedAt (set on the phone) still decides which copy is newer.
@@ -116,7 +120,7 @@ export class ActivityStatsStack extends Stack {
     });
 
     // --- Segments (docs/database/segments.md) ---
-    // On-demand, backed up and kept like Activities. Only the segment Lambdas below use
+    // On-demand, and backed up and kept like Activities in prod. Only the segment Lambdas below use
     // Segments; VerifiedSegments and PublicSegmentTiles start empty, for the review and
     // catalogue slices, and no rider-facing Lambda may write them.
     const keptTable = (id: string, partitionKey: dynamodb.Attribute, sortKey?: dynamodb.Attribute) =>
@@ -124,9 +128,9 @@ export class ActivityStatsStack extends Stack {
         partitionKey,
         sortKey,
         billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
-        pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
-        deletionProtection: true,
-        removalPolicy: RemovalPolicy.RETAIN,
+        pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: keep },
+        deletionProtection: keep,
+        removalPolicy,
       });
     const str = (name: string) => ({ name, type: dynamodb.AttributeType.STRING });
     const num = (name: string) => ({ name, type: dynamodb.AttributeType.NUMBER });
@@ -173,7 +177,10 @@ export class ActivityStatsStack extends Stack {
       enforceSSL: true,
       objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
       lifecycleRules: [{ abortIncompleteMultipartUploadAfter: Duration.days(1) }],
-      removalPolicy: RemovalPolicy.RETAIN,
+      removalPolicy,
+      // A bucket must be empty to be deleted. In staging, CDK adds a small function that
+      // empties it when the stack is deleted.
+      autoDeleteObjects: !keep,
     });
 
     // --- Functions ---
@@ -259,16 +266,41 @@ export class ActivityStatsStack extends Stack {
     route('/segments', apigw.HttpMethod.GET, listSegments);
 
     // A ceiling on requests, so a bug in the app can't run up a bill.
-    const stage = api.defaultStage!.node.defaultChild as apigw.CfnStage;
-    stage.defaultRouteSettings = { throttlingRateLimit: 20, throttlingBurstLimit: 40 };
+    const apiStage = api.defaultStage!.node.defaultChild as apigw.CfnStage;
+    apiStage.defaultRouteSettings = { throttlingRateLimit: 20, throttlingBurstLimit: 40 };
 
-    // --- Alerts ---
+    // --- Alerts (only stages with alerts: prod) ---
+    if (stage.alerts) {
+      if (!props.alarmEmail) throw new Error(`The ${stage.name} stage emails alerts, so it needs an alarm email`);
+      this.addAlerts(props.alarmEmail, api, [
+        [putActivity, 'Saving a ride summary failed'],
+        [listActivities, 'Listing changed rides failed'],
+        [putTrack, 'Saving a track file failed'],
+        [getTrack, 'Returning a track file failed'],
+        [putSegment, 'Saving a segment failed'],
+        [listSegments, 'Listing changed segments failed'],
+      ]);
+    }
+
+    // --- What the app needs to know (none of it is secret) ---
+    new CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint });
+    new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
+    new CfnOutput(this, 'AppClientId', { value: appClient.userPoolClientId });
+    new CfnOutput(this, 'SignInUrl', { value: domain.baseUrl() });
+    new CfnOutput(this, 'Region', { value: this.region });
+  }
+
+  /**
+   * Error alarms for each function and the API, and a monthly budget, all emailing through one
+   * topic. [functions] pairs each function with what its alarm says went wrong.
+   */
+  private addAlerts(alarmEmail: string, api: apigw.HttpApi, functions: [NodejsFunction, string][]) {
     // One email channel for both alarms and the budget. AWS emails a confirmation link first.
     const alerts = new sns.Topic(this, 'Alarms', {
       topicName: 'ActivityStatsAlarms',
       displayName: 'Activity Stats alerts',
     });
-    alerts.addSubscription(new EmailSubscription(props.alarmEmail));
+    alerts.addSubscription(new EmailSubscription(alarmEmail));
     // A topic policy replaces SNS's default one, so every service that publishes here needs
     // its own statement: CloudWatch for this stack's alarms, and Budgets for the budget.
     alerts.addToResourcePolicy(
@@ -308,14 +340,6 @@ export class ActivityStatsStack extends Stack {
       a.addOkAction(notify);
     };
     const fiveMinutes = { period: Duration.minutes(5), statistic: cloudwatch.Stats.SUM };
-    const functions: [NodejsFunction, string][] = [
-      [putActivity, 'Saving a ride summary failed'],
-      [listActivities, 'Listing changed rides failed'],
-      [putTrack, 'Saving a track file failed'],
-      [getTrack, 'Returning a track file failed'],
-      [putSegment, 'Saving a segment failed'],
-      [listSegments, 'Listing changed segments failed'],
-    ];
     for (const [handler, description] of functions) {
       alarm(`${handler.node.id}Errors`, handler.metricErrors(fiveMinutes), 1, `${description} at least once in 5 minutes`);
     }
@@ -338,12 +362,5 @@ export class ActivityStatsStack extends Stack {
     });
     // The topic must allow Budgets to publish before the budget is created.
     budget.node.addDependency(alerts);
-
-    // --- What the app needs to know (none of it is secret) ---
-    new CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint });
-    new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
-    new CfnOutput(this, 'AppClientId', { value: appClient.userPoolClientId });
-    new CfnOutput(this, 'SignInUrl', { value: domain.baseUrl() });
-    new CfnOutput(this, 'Region', { value: this.region });
   }
 }

@@ -49,11 +49,11 @@ from API Gateway's own rate limit, and nothing is stored.
 - The bucket blocks public access, is encrypted and refuses plain HTTP; the app only reaches it
   through the API.
 - Each function's role allows only what it needs (stack tests check this).
-- The user pool, rides table and bucket are kept if the stack is deleted, and the pool and
-  table have deletion protection, so `cdk destroy` can't lose accounts or rides.
-- Each function has an error alarm, the API has a 5xx alarm, and a $5 monthly budget covers the
-  whole account. All of them email through the `ActivityStatsAlarms` SNS topic, once its
-  confirmation link has been clicked.
+- In prod, the user pool, tables and bucket are kept if the stack is deleted, and the pool and
+  tables have deletion protection, so `cdk destroy` can't lose accounts or rides.
+- In prod, each function has an error alarm, the API has a 5xx alarm, and a $5 monthly budget
+  covers the account. All of them email through the `ActivityStatsAlarms` SNS topic, once its
+  confirmation link has been clicked. Staging has none of these (see below).
 
 ## Commands
 
@@ -65,15 +65,39 @@ npm test             # Lambda and stack tests, no AWS account needed
 npm run synth        # build the CloudFormation template into cdk.out/
 ```
 
+## Stages
+
+The same stack is deployed twice, each copy in its own AWS account inside one AWS Organization,
+in **us-east-2** (Ohio, fixed in `bin/app.ts`). [`lib/stage.ts`](lib/stage.ts) holds the
+differences:
+
+| | `prod` | `staging` |
+|---|---|---|
+| Stack | `ActivityStats` | `ActivityStats-Staging` |
+| Sign-in page prefix | `activity-stats-login` | `activity-stats-login-staging` |
+| Returns to the app | `com.danielbrog.activitystats://` | `com.danielbrog.activitystats.staging://` |
+| Data | Protected, backed up, kept on delete | Deleted with the stack, bucket emptied first |
+| Alarms and budget | Yes, emailed | None |
+
+Staging is for trying backend changes before prod, with the same API, functions and limits.
+
 ## Deploying
 
-The stack lives in **us-east-2** (Ohio), fixed in `bin/app.ts`.
+1. Sign in: `aws sso login --sso-session <session>`. Each account has its own CLI profile,
+   `activity-stats-prod` and `activity-stats-staging`.
+2. Once per account: `npx cdk bootstrap aws://<account>/us-east-2 --profile <profile>`.
+3. In the git-ignored `cdk.context.json` next to this file, set each stage's account id and where
+   prod's alerts go:
+   `{ "accounts": { "prod": "<12 digits>", "staging": "<12 digits>" }, "alarmEmail": "you@example.com" }`.
+4. Choose the stage with `-c stage=…` and the matching profile:
+   ```bash
+   npx cdk diff   -c stage=staging --profile activity-stats-staging
+   npx cdk deploy -c stage=staging --profile activity-stats-staging
+   ```
+   Then the same with `prod`, reviewing the security changes it lists.
 
-1. Sign the AWS CLI in: `aws login` (AWS CLI 2.32+), and check with `aws sts get-caller-identity`.
-2. Once per account and region: `npx cdk bootstrap aws://<account>/us-east-2`.
-3. Set where alerts go, in the git-ignored `cdk.context.json` next to this file:
-   `{ "alarmEmail": "you@example.com" }` (or pass `-c alarmEmail=…` each time).
-4. `npx cdk diff`, then `npx cdk deploy`, reviewing the security changes it lists.
+The deploy stops early if the stage is missing, its account id isn't set, or the profile is
+signed in to a different account than that stage's.
 
 The outputs are `ApiUrl`, `UserPoolId`, `AppClientId`, `SignInUrl` and `Region`; the app needs
 three of them (see the main [README](../README.md#building-from-source)). None is a secret.
