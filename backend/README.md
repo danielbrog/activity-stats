@@ -80,6 +80,11 @@ differences:
 | Alarms and budget | Yes, emailed | None |
 
 Staging is for trying backend changes before prod, with the same API, functions and limits.
+The app's release builds use prod's outputs and the `staging` build variant uses staging's
+(see the main [README](../README.md#building-from-source)).
+
+The Organization's owner account runs none of the backend: it holds billing, the Organization
+itself, and an org-wide monthly budget set up by hand. Prod's own budget covers the prod account alone.
 
 ## Deploying
 
