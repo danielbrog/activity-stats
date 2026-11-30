@@ -1,17 +1,19 @@
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
-import { ActivityStatsStack, SIGN_IN_CALLBACK } from '../lib/activity-stats-stack';
+import { ActivityStatsStack } from '../lib/activity-stats-stack';
+import { STAGES } from '../lib/stage';
 
 // Skip bundling the Lambda code: these tests check the stack's settings, not the code.
 const app = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
 const ALARM_EMAIL = 'alerts@example.com';
 const stack = new ActivityStatsStack(app, 'Test', {
+  stage: STAGES.prod,
   alarmEmail: ALARM_EMAIL,
   env: { account: '123456789012', region: 'us-east-2' },
 });
 const template = Template.fromStack(stack);
 
-describe('ActivityStatsStack', () => {
+describe('ActivityStatsStack (prod)', () => {
   test('the track bucket is private, encrypted and HTTPS-only, and kept on delete', () => {
     template.hasResource('AWS::S3::Bucket', {
       DeletionPolicy: 'Retain',
@@ -88,7 +90,8 @@ describe('ActivityStatsStack', () => {
       GenerateSecret: false,
       AllowedOAuthFlows: ['code'],
       AllowedOAuthScopes: Match.arrayWith(['openid', 'email']),
-      CallbackURLs: [SIGN_IN_CALLBACK],
+      CallbackURLs: ['com.danielbrog.activitystats://auth/callback'],
+      LogoutURLs: ['com.danielbrog.activitystats://auth/signout'],
       PreventUserExistenceErrors: 'ENABLED',
     });
     template.hasResource('AWS::Cognito::UserPool', {
@@ -103,7 +106,7 @@ describe('ActivityStatsStack', () => {
     template.resourceCountIs('AWS::Cognito::UserPoolDomain', 1);
     template.hasResourceProperties('AWS::Cognito::UserPool', { UserPoolName: 'activity-stats-users' });
     // Riders see the sign-in address, so it names the app, not the AWS account.
-    template.hasResourceProperties('AWS::Cognito::UserPoolDomain', { Domain: 'activity-stats-auth' });
+    template.hasResourceProperties('AWS::Cognito::UserPoolDomain', { Domain: 'activity-stats-login' });
   });
 
   test('the pool and its client keep their logical ids, so a refactor cannot make a new, empty pool', () => {
@@ -325,5 +328,71 @@ describe('ActivityStatsStack', () => {
     const everyPolicy = JSON.stringify(policies.map((p) => p.Properties.PolicyDocument));
     expect(everyPolicy).not.toContain(verifiedId);
     expect(everyPolicy).not.toContain(tilesId);
+  });
+});
+
+describe('ActivityStatsStack (staging)', () => {
+  // Its own App: an App can't take new stacks after it has been synthesized.
+  const staging = Template.fromStack(
+    new ActivityStatsStack(new App({ context: { 'aws:cdk:bundling-stacks': [] } }), 'TestStaging', {
+      stage: STAGES.staging,
+      env: { account: '2'.repeat(12), region: 'us-east-2' },
+    }),
+  );
+
+  test('signs in on its own domain and returns to the staging app', () => {
+    staging.resourceCountIs('AWS::Cognito::UserPoolDomain', 1);
+    staging.hasResourceProperties('AWS::Cognito::UserPoolDomain', { Domain: 'activity-stats-login-staging' });
+    staging.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+      CallbackURLs: ['com.danielbrog.activitystats.staging://auth/callback'],
+      LogoutURLs: ['com.danielbrog.activitystats.staging://auth/signout'],
+    });
+  });
+
+  test('keeps the same pool logical id as prod, so the stacks stay alike', () => {
+    expect(Object.keys(staging.findResources('AWS::Cognito::UserPool'))).toEqual([
+      expect.stringMatching(/^UsersV2[0-9A-F]{8}$/),
+    ]);
+  });
+
+  test('sends no alerts: no topic, alarms or budget', () => {
+    staging.resourceCountIs('AWS::SNS::Topic', 0);
+    staging.resourceCountIs('AWS::SNS::Subscription', 0);
+    staging.resourceCountIs('AWS::CloudWatch::Alarm', 0);
+    staging.resourceCountIs('AWS::Budgets::Budget', 0);
+  });
+
+  test('everything is deleted with the stack: no protection, no backups, nothing kept', () => {
+    const pool = Object.values(staging.findResources('AWS::Cognito::UserPool'))[0];
+    expect(pool.DeletionPolicy).toBe('Delete');
+    expect(pool.Properties.DeletionProtection).toBe('INACTIVE');
+    const tables = Object.values(staging.findResources('AWS::DynamoDB::Table'));
+    expect(tables).toHaveLength(5);
+    for (const t of tables) {
+      expect(t.DeletionPolicy).toBe('Delete');
+      expect(t.Properties.DeletionProtectionEnabled).not.toBe(true);
+      expect(t.Properties.PointInTimeRecoverySpecification?.PointInTimeRecoveryEnabled).not.toBe(true);
+    }
+    staging.hasResource('AWS::S3::Bucket', { DeletionPolicy: 'Delete' });
+    // A bucket must be empty to delete, so CDK's auto-delete function empties it first.
+    staging.resourceCountIs('Custom::S3AutoDeleteObjects', 1);
+  });
+
+  test('has the same API, functions and limits as prod', () => {
+    const routes = Object.values(staging.findResources('AWS::ApiGatewayV2::Route'));
+    expect(routes).toHaveLength(6);
+    for (const route of routes) expect(route.Properties.AuthorizationType).toBe('JWT');
+    const functions = staging.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } });
+    expect(Object.keys(functions)).toHaveLength(6);
+    staging.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
+      DefaultRouteSettings: { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+    });
+  });
+});
+
+describe('ActivityStatsStack', () => {
+  test('refuses a stage with alerts but no alarm email', () => {
+    const bare = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
+    expect(() => new ActivityStatsStack(bare, 'NoEmail', { stage: STAGES.prod })).toThrow(/alarm email/);
   });
 });
