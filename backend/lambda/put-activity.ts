@@ -5,6 +5,8 @@ import { parseSummary, toApi } from './summary';
 import { claimDaily, claimRideSlot, dailyLimitReached, EDITS, rideLimitReached } from './usage';
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const TABLE = requireEnv('TABLE_NAME');
+const USAGE_TABLE = requireEnv('USAGE_TABLE_NAME');
 
 /**
  * PUT /activities/{id}: saves a ride summary for the signed-in user.
@@ -28,20 +30,18 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
   const parsed = parseSummary(event.body, event.isBase64Encoded);
   if (!parsed.ok) return error(400, parsed.message);
 
-  const table = requireEnv('TABLE_NAME');
   const stored = (
     await db.send(
-      new GetCommand({ TableName: table, Key: { userId, activityId }, ProjectionExpression: 'activityId, deletedAt' }),
+      new GetCommand({ TableName: TABLE, Key: { userId, activityId }, ProjectionExpression: 'activityId, deletedAt' }),
     )
   )?.Item;
   const becomesLive = parsed.value.deletedAt === null && (!stored || stored.deletedAt != null);
-  const usageTable = requireEnv('USAGE_TABLE_NAME');
   if (becomesLive) {
     // Usually already counted when its track came in; counting again is a no-op.
-    const limited = await claimRideSlot(db, usageTable, userId, activityId);
+    const limited = await claimRideSlot(db, USAGE_TABLE, userId, activityId);
     if (limited) return rideLimitReached(limited.resetsAt);
   } else {
-    const limited = await claimDaily(db, usageTable, userId, EDITS);
+    const limited = await claimDaily(db, USAGE_TABLE, userId, EDITS);
     if (limited) return dailyLimitReached(EDITS, limited.resetsAt);
   }
 
@@ -49,7 +49,7 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
   try {
     await db.send(
       new PutCommand({
-        TableName: table,
+        TableName: TABLE,
         Item: { ...parsed.value, userId, activityId, syncedAt },
         ConditionExpression: 'attribute_not_exists(activityId) OR updatedAt <= :updatedAt',
         ExpressionAttributeValues: { ':updatedAt': parsed.value.updatedAt },
@@ -60,7 +60,7 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
     if (!(e instanceof ConditionalCheckFailedException)) throw e;
     // An up-to-date read: the copy that just won must come back, not an older one. There are
     // no hard deletes, so a failed condition always has a stored copy behind it.
-    const stored = (await db.send(new GetCommand({ TableName: table, Key: { userId, activityId }, ConsistentRead: true }))).Item;
+    const stored = (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, activityId }, ConsistentRead: true }))).Item;
     if (!stored) throw new Error(`Condition failed but ${activityId} is missing`);
     return json(409, { applied: false, current: toApi(stored) });
   }

@@ -6,6 +6,8 @@ import { claimDaily, dailyLimitReached, DOWNLOADS } from './usage';
 
 const s3 = new S3Client({});
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const BUCKET = requireEnv('BUCKET_NAME');
+const USAGE_TABLE = requireEnv('USAGE_TABLE_NAME');
 
 /**
  * The largest file this returns. A Lambda reply can be at most 6 MB, and the file goes back
@@ -29,7 +31,7 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
 
   let file;
   try {
-    file = await s3.send(new GetObjectCommand({ Bucket: requireEnv('BUCKET_NAME'), Key: trackKey(userId, activityId) }));
+    file = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: trackKey(userId, activityId) }));
   } catch (e) {
     if (e instanceof NoSuchKey || (e as { name?: string }).name === 'NoSuchKey') return error(404, 'No track file yet');
     throw e;
@@ -45,7 +47,7 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
   // Counted before reading, so a download past the limit doesn't fetch the file for nothing.
   let limited;
   try {
-    limited = await claimDaily(db, requireEnv('USAGE_TABLE_NAME'), userId, DOWNLOADS);
+    limited = await claimDaily(db, USAGE_TABLE, userId, DOWNLOADS);
   } catch (e) {
     close();
     throw e;

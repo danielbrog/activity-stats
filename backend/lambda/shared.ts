@@ -44,6 +44,11 @@ export const TRACK_CONTENT_TYPE = 'application/gzip';
 /** Where a ride's track file lives: under its owner's folder, so keys can never collide. */
 export const trackKey = (userId: string, activityId: string) => `tracks/${userId}/${activityId}.json.gz`;
 
+/**
+ * A setting CDK gives the function (a table or bucket name). Read it once at module level, next
+ * to the SDK clients, not per request: it can't change while the function runs, and a missing
+ * one then stops the function at start rather than failing requests one by one.
+ */
 export function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);

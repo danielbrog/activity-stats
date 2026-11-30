@@ -4,6 +4,7 @@ import { segmentItemToApi } from './segment';
 import { ApiEvent, ApiResult, decodeCursor, encodeCursor, error, json, requireEnv, userIdOf } from './shared';
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const TABLE = requireEnv('SEGMENTS_TABLE_NAME');
 
 /** How many items one page returns; the app follows nextCursor for the rest. */
 export const PAGE_SIZE = 100;
@@ -33,7 +34,7 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
 
   const result = await db.send(
     new QueryCommand({
-      TableName: requireEnv('SEGMENTS_TABLE_NAME'),
+      TableName: TABLE,
       IndexName: INDEX,
       KeyConditionExpression: 'userId = :userId AND syncedAt > :since',
       ExpressionAttributeValues: { ':userId': userId, ':since': since },

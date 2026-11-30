@@ -286,6 +286,28 @@ describe('ActivityStatsStack (prod)', () => {
     expect(everyEnvironment).not.toContain('TILES');
   });
 
+  test('each function is given every setting its code reads when it starts', () => {
+    // The Lambdas read these at load, and the Lambda tests set them all (test/env.ts), so only
+    // this test notices a function deployed without one: it would fail on every cold start.
+    const needs: Record<string, string[]> = {
+      PutActivity: ['TABLE_NAME', 'USAGE_TABLE_NAME'],
+      ListActivities: ['TABLE_NAME'],
+      PutTrack: ['BUCKET_NAME', 'USAGE_TABLE_NAME'],
+      GetTrack: ['BUCKET_NAME', 'USAGE_TABLE_NAME'],
+      PutSegment: ['SEGMENTS_TABLE_NAME', 'USAGE_TABLE_NAME'],
+      ListSegments: ['SEGMENTS_TABLE_NAME'],
+      ReviewSegment: ['SEGMENTS_TABLE_NAME', 'USAGE_TABLE_NAME'],
+    };
+    const functions = Object.entries(template.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } }));
+    expect(functions).toHaveLength(Object.keys(needs).length);
+    for (const [name, variables] of Object.entries(needs)) {
+      const matches = functions.filter(([id]) => new RegExp(`^${name}[0-9A-F]{8}$`).test(id));
+      expect(matches).toHaveLength(1);
+      const environment = matches[0][1].Properties.Environment?.Variables ?? {};
+      for (const variable of variables) expect(environment).toHaveProperty(variable);
+    }
+  });
+
   test('the segment routes exist and need a Cognito token', () => {
     for (const routeKey of ['PUT /segments/{id}', 'GET /segments', 'POST /segments/{id}/submit', 'POST /segments/{id}/withdraw']) {
       template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: routeKey, AuthorizationType: 'JWT' });
