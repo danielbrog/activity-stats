@@ -94,15 +94,22 @@ export const MAX_DOWNLOADS_PER_DAY = 500;
  */
 export const MAX_EDITS_PER_DAY = 200;
 
+/**
+ * The most segments one account may submit for review in a UTC day. Each submission is an
+ * admin's time, not just a write; withdrawing counts towards [MAX_EDITS_PER_DAY] instead.
+ */
+export const MAX_SUBMITS_PER_DAY = 10;
+
 /** Something counted per account per UTC day. [kind] names its row, its attribute and its limit reply. */
 export interface DailyCount {
-  readonly kind: 'downloads' | 'edits';
+  readonly kind: 'downloads' | 'edits' | 'submits';
   readonly max: number;
   readonly error: string;
 }
 
 export const DOWNLOADS: DailyCount = { kind: 'downloads', max: MAX_DOWNLOADS_PER_DAY, error: 'Daily download limit reached' };
 export const EDITS: DailyCount = { kind: 'edits', max: MAX_EDITS_PER_DAY, error: 'Daily edit limit reached' };
+export const SUBMITS: DailyCount = { kind: 'submits', max: MAX_SUBMITS_PER_DAY, error: 'Daily submit limit reached' };
 
 /** How long a day's count is kept after the day ends, before DynamoDB deletes it itself. */
 const KEEP_AFTER_DAY_MS = 14 * DAY_MS;

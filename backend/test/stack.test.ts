@@ -68,6 +68,8 @@ describe('ActivityStatsStack (prod)', () => {
       'GET /activities',
       'GET /activities/{id}/track',
       'GET /segments',
+      'POST /segments/{id}/submit',
+      'POST /segments/{id}/withdraw',
       'PUT /activities/{id}',
       'PUT /activities/{id}/track',
       'PUT /segments/{id}',
@@ -118,11 +120,11 @@ describe('ActivityStatsStack (prod)', () => {
     ]);
   });
 
-  test('the six functions run Node 22 on ARM with short timeouts', () => {
+  test('the seven functions run Node 22 on ARM with short timeouts', () => {
     const functions = template.findResources('AWS::Lambda::Function', {
       Properties: { Runtime: 'nodejs22.x' },
     });
-    expect(Object.keys(functions)).toHaveLength(6);
+    expect(Object.keys(functions)).toHaveLength(7);
     for (const f of Object.values(functions)) {
       expect(f.Properties.Architectures).toEqual(['arm64']);
       expect(f.Properties.Timeout).toBe(10);
@@ -163,6 +165,7 @@ describe('ActivityStatsStack (prod)', () => {
       'ActivityStats-PutActivityErrors',
       'ActivityStats-PutSegmentErrors',
       'ActivityStats-PutTrackErrors',
+      'ActivityStats-ReviewSegmentErrors',
     ]);
     for (const a of alarms) {
       const p = a.Properties;
@@ -274,17 +277,17 @@ describe('ActivityStatsStack (prod)', () => {
   test('only the segment functions are told the segment table, and nothing the verified ones', () => {
     const functions = Object.values(template.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } }));
     const withSegments = functions.filter((f) => 'SEGMENTS_TABLE_NAME' in (f.Properties.Environment?.Variables ?? {}));
-    expect(withSegments).toHaveLength(2);
-    // PutSegment also counts each save towards the day's edits.
+    expect(withSegments).toHaveLength(3);
+    // PutSegment and ReviewSegment also count towards the day's edits or submits.
     const withUsage = functions.filter((f) => 'USAGE_TABLE_NAME' in (f.Properties.Environment?.Variables ?? {}));
-    expect(withUsage).toHaveLength(4);
+    expect(withUsage).toHaveLength(5);
     const everyEnvironment = JSON.stringify(functions.map((f) => f.Properties.Environment));
     expect(everyEnvironment).not.toContain('VERIFIED');
     expect(everyEnvironment).not.toContain('TILES');
   });
 
   test('the segment routes exist and need a Cognito token', () => {
-    for (const routeKey of ['PUT /segments/{id}', 'GET /segments']) {
+    for (const routeKey of ['PUT /segments/{id}', 'GET /segments', 'POST /segments/{id}/submit', 'POST /segments/{id}/withdraw']) {
       template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: routeKey, AuthorizationType: 'JWT' });
     }
   });
@@ -322,6 +325,15 @@ describe('ActivityStatsStack (prod)', () => {
     expect(list).toContain('/index/bySyncedAt');
     for (const forbidden of ['dynamodb:PutItem', 'dynamodb:Scan', 'dynamodb:GetItem', 'reviewQueue']) {
       expect(list).not.toContain(forbidden);
+    }
+
+    // Submit and withdraw only check the segment and update the review: no put, get or delete.
+    const review = policyOf('ReviewSegment');
+    expect(review).toContain(segmentsId);
+    expect(review).toContain('dynamodb:UpdateItem');
+    expect(review).toContain('dynamodb:ConditionCheckItem');
+    for (const action of ['PutItem', 'GetItem', 'DeleteItem', 'BatchWriteItem', 'Scan', 'Query']) {
+      expect(review).not.toContain(`dynamodb:${action}`);
     }
 
     // No function in the stack may touch the verified tables yet: only the admin routes will.
@@ -380,10 +392,10 @@ describe('ActivityStatsStack (staging)', () => {
 
   test('has the same API, functions and limits as prod', () => {
     const routes = Object.values(staging.findResources('AWS::ApiGatewayV2::Route'));
-    expect(routes).toHaveLength(6);
+    expect(routes).toHaveLength(8);
     for (const route of routes) expect(route.Properties.AuthorizationType).toBe('JWT');
     const functions = staging.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } });
-    expect(Object.keys(functions)).toHaveLength(6);
+    expect(Object.keys(functions)).toHaveLength(7);
     staging.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
       DefaultRouteSettings: { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
     });

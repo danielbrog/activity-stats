@@ -42,7 +42,7 @@ export interface ActivityStatsStackProps extends StackProps {
  * - Cognito: accounts, with email and password on Cognito's hosted sign-in page.
  * - DynamoDB: one item per ride summary, keyed on userId and activityId.
  * - S3: one private, gzipped track file per ride, reached only through short-lived links.
- * - An HTTP API whose every route needs a valid Cognito token, in front of four Lambdas.
+ * - An HTTP API whose every route needs a valid Cognito token, in front of the Lambdas.
  *
  * - Alarms and a monthly budget that email when something breaks or costs climb (prod only).
  *
@@ -219,6 +219,10 @@ export class ActivityStatsStack extends Stack {
       ...usageEnvironment,
     });
     const listSegments = fn('ListSegments', 'list-segments.ts', 'Lists personal segments and reviews saved since a given server time', segmentEnvironment);
+    const reviewSegment = fn('ReviewSegment', 'review-segment.ts', 'Submits a personal segment for review, or withdraws it', {
+      ...segmentEnvironment,
+      ...usageEnvironment,
+    });
 
     // Each function gets only what it needs. Which user's data it touches is checked in code,
     // from the verified token.
@@ -231,9 +235,13 @@ export class ActivityStatsStack extends Stack {
     usage.grant(putActivity, 'dynamodb:UpdateItem');
     usage.grant(getTrack, 'dynamodb:UpdateItem');
     usage.grant(putSegment, 'dynamodb:UpdateItem');
+    usage.grant(reviewSegment, 'dynamodb:UpdateItem');
     // Narrower than grantReadWriteData / grantReadData: Segments will also hold server-owned
     // review items, so these may only write a segment item and list by the rider's own index.
     segments.grant(putSegment, 'dynamodb:PutItem', 'dynamodb:GetItem');
+    // Submit and withdraw: check the segment item, update the review item. Which item each may
+    // touch is checked in code; nothing here reaches VerifiedSegments or PublicSegmentTiles.
+    segments.grant(reviewSegment, 'dynamodb:UpdateItem', 'dynamodb:ConditionCheckItem');
     listSegments.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['dynamodb:Query'],
@@ -264,6 +272,8 @@ export class ActivityStatsStack extends Stack {
     route('/activities/{id}/track', apigw.HttpMethod.GET, getTrack);
     route('/segments/{id}', apigw.HttpMethod.PUT, putSegment);
     route('/segments', apigw.HttpMethod.GET, listSegments);
+    route('/segments/{id}/submit', apigw.HttpMethod.POST, reviewSegment);
+    route('/segments/{id}/withdraw', apigw.HttpMethod.POST, reviewSegment);
 
     // A ceiling on requests, so a bug in the app can't run up a bill.
     const apiStage = api.defaultStage!.node.defaultChild as apigw.CfnStage;
@@ -279,6 +289,7 @@ export class ActivityStatsStack extends Stack {
         [getTrack, 'Returning a track file failed'],
         [putSegment, 'Saving a segment failed'],
         [listSegments, 'Listing changed segments failed'],
+        [reviewSegment, 'Submitting or withdrawing a segment failed'],
       ]);
     }
 
