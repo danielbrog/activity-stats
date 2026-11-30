@@ -15,10 +15,10 @@ in the same change as either.
 |---|---|---|---|
 | DynamoDB `Activities` | one item per ride: its summary | `PutActivity` | `ListActivities` |
 | S3 `Tracks` bucket | one file per ride: every GPS fix | `PutTrack`, after checking what the phone sends | the phone, through `GetTrack` (counted per day) |
-| DynamoDB `Segments` | personal segments, and (later) their reviews | `PutSegment` | `ListSegments` |
+| DynamoDB `Segments` | personal segments and their reviews | `PutSegment` (segments), `ReviewSegment` (reviews) | `ListSegments` |
 | DynamoDB `VerifiedSegments` | verified public segments | nothing yet (admin routes later) | nothing yet |
 | DynamoDB `PublicSegmentTiles` | the catalogue, by map tile | nothing yet (admin routes later) | nothing yet |
-| DynamoDB `Usage` | how many new rides each account uploaded each week | `PutTrack`, `PutActivity` | the same two (a condition on the update) |
+| DynamoDB `Usage` | per-account counts: new rides a week; downloads, edits and submits a day | `PutTrack`, `PutActivity`, `GetTrack`, `PutSegment`, `ReviewSegment` | the same (a condition on the update) |
 
 All requests go through one HTTP API with a Cognito sign-in check. Each Lambda takes the user
 from the verified token, never from the request, so a phone can only ever touch its own
@@ -118,8 +118,9 @@ it and tries again later.
 On-demand, point-in-time recovery, deletion protection, kept if the stack is removed.
 
 **Key:** `userId` (partition) + `sk` (sort). Each segment has a **segment item**,
-`sk = SEG#<id>`, written only by `PutSegment`; later its **review item**, `sk = SEG#<id>#REVIEW`,
-is written only by the review routes. The two are split by who may write them, so syncing a
+`sk = SEG#<id>`, written only by `PutSegment`; once submitted, its **review item**,
+`sk = SEG#<id>#REVIEW`, is written only by the review routes (`ReviewSegment` for now; the admin
+routes later). The two are split by who may write them, so syncing a
 rename can never overwrite a review decision.
 
 Segment item:
@@ -140,7 +141,7 @@ Indexes:
 | Index | Key | Used by |
 |---|---|---|
 | `bySyncedAt` | `userId` + `syncedAt` | `ListSegments`: "what changed since" (both item types) |
-| `reviewQueue` | `queue` + `submittedAt` | the admin queue, later; sparse, so empty for now |
+| `reviewQueue` | `queue` + `submittedAt` | the admin queue (read later, by the admin routes); sparse: only reviews waiting carry `queue` |
 
 ### Rules
 
@@ -161,6 +162,27 @@ Indexes:
   Only listed fields are sent (an allow-list in `segment.ts`), so `userId`, `sk`, `queue` and
   admin-only fields like `decidedBy` never are; an item with any other key shape is skipped.
 
+Review item (fields in [segments.md](segments.md#server-dynamodb)): `status`, `submittedAt`,
+`queue` while waiting, `syncedAt`, and the admin's decision fields once there is one.
+
+- **Submitting (`POST /segments/{id}/submit`, no body):** one transaction that checks the
+  segment item exists and isn't deleted (`404` otherwise) and sets the review to `SUBMITTED`
+  with `submittedAt`, `queue = "SUBMITTED"` and `syncedAt`, clearing the last decision
+  (`decidedAt`, `decidedBy`, `reviewNote`, `verifiedSegmentId`, `possibleDuplicateOf`). Only
+  from no review, `PRIVATE`, `REJECTED` or `UNPUBLISHED`; otherwise `409` with the stored review
+  as `current`. Counts towards the daily submit limit first (see `Usage`).
+- **Withdrawing (`POST /segments/{id}/withdraw`, no body):** only from `SUBMITTED`, to
+  `PRIVATE`, removing `queue`; otherwise `409` with `current` (null when there's no review).
+  Counts towards the daily edit limit.
+- If a submit races another write (a double tap, or a rename syncing at that moment), DynamoDB
+  cancels it and the reply is `503`: try again. The submit still counted.
+- Both reply `200` with the review as the listing labels it (`kind: "review"`), so the phone
+  can show it before its next sync.
+- **Safe to retry:** if the review is already in the state asked for (`SUBMITTED` for submit,
+  `PRIVATE` for withdraw), for example after a lost reply, the reply is `200` with the stored
+  review and nothing is written. The retry still counts towards the limit.
+- A segment deleted while it waits stays in the queue; the admin routes will refuse it.
+
 ## DynamoDB `VerifiedSegments` and `PublicSegmentTiles`
 
 Created empty, with the same backups and protection, for the review and catalogue slices:
@@ -175,13 +197,14 @@ On-demand. Only counts, so it isn't backed up or kept if the stack is removed.
 | Key | Type | Meaning |
 |---|---|---|
 | `userId` (partition) | S | the account (`sub`) |
-| `period` (sort) | S | the week, `RIDES#2026-W48` (an ISO week, Monday to Sunday UTC), or the day, `DOWNLOADS#2026-11-26` or `EDITS#2026-11-26` (UTC) |
+| `period` (sort) | S | the week, `RIDES#2026-W48` (an ISO week, Monday to Sunday UTC), or the day, `DOWNLOADS#2026-11-26`, `EDITS#2026-11-26` or `SUBMITS#2026-11-26` (UTC) |
 
 | Attribute | Type | Meaning |
 |---|---|---|
 | `rides` | SS | on a week's row: the ids of the new rides counted that week |
 | `downloads` | N | on a `DOWNLOADS` row: the track downloads that day |
 | `edits` | N | on an `EDITS` row: the edits saved that day |
+| `submits` | N | on a `SUBMITS` row: the segments submitted for review that day |
 | `expiresAt` | N | two weeks after the week or day ends, **in seconds**: DynamoDB deletes the row itself then |
 
 **The weekly ride limit:** a new ride is counted the first time its track (`PutTrack`) or its
@@ -193,7 +216,7 @@ rides never count here (they are edits). A restore of a ride stored as deleted c
 Past the limit the reply is `429` with
 `{"error":"Weekly ride limit reached","kind":"rides","limit":10,"resetsAt":<next Monday 00:00 UTC, ms>}`,
 and nothing is stored. Every limit reply carries `limit`, which tells it apart from API
-Gateway's own rate-limit `429`, and `kind` (`rides`, `downloads` or `edits`), which tells the
+Gateway's own rate-limit `429`, and `kind` (`rides`, `downloads`, `edits` or `submits`), which tells the
 limits apart: a ride summary can reach either the ride or the edit limit.
 A ride deleted before it synced is an edit, not a ride. Known limits, to settle before raising the limit:
 a backlog claimed at sign-in goes up 10 a week, oldest first; and a ride whose track and
@@ -214,7 +237,12 @@ make a new live ride (a rename or delete of a stored ride, or a ride deleted bef
 and every segment save, creating one included. It is counted before the save, so a retry or a
 save that loses to a newer copy (`409`) counts too; input refused as invalid (`400`) doesn't.
 Past the limit the reply is `429` with `"kind":"edits"` and nothing is stored. The phone keeps
-the edit waiting and books a sync for just after the reset.
+the edit waiting and books a sync for just after the reset. Withdrawing a segment from review
+counts as an edit too.
+
+**The daily submit limit:** `MAX_SUBMITS_PER_DAY` (10 for now) segment submissions per account
+per UTC day, in the day's `submits`, counted the same way, before the submit. Each one costs an
+admin's time, hence a separate, lower limit. Past it the reply is `429` with `"kind":"submits"`.
 
 ## Who may touch what
 
@@ -226,11 +254,12 @@ the edit waiting and books a sync for just after the reset.
 | `GetTrack` | `GET /activities/{id}/track` | — | read, under `tracks/*` | — | update only |
 | `PutSegment` | `PUT /segments/{id}` | — | — | put and get an item only | update only |
 | `ListSegments` | `GET /segments` | — | — | query the `bySyncedAt` index only | — |
+| `ReviewSegment` | `POST /segments/{id}/submit`, `/withdraw` | — | — | update an item and condition-check one only | update only |
 
 Each Lambda gets only these permissions in CDK, and checks the user from the token itself.
-The segment functions are narrower than the ride ones (no delete, update or scan, and no access
-to the cross-rider `reviewQueue` index), since `Segments` will also hold server-owned review
-items. None has any permission on `VerifiedSegments` or `PublicSegmentTiles`; stack tests check
+The segment functions are narrower than the ride ones (no delete or scan, no access to the
+cross-rider `reviewQueue` index, and only `ReviewSegment` may update), since `Segments` also holds
+server-owned review items. None has any permission on `VerifiedSegments` or `PublicSegmentTiles`; stack tests check
 all of this.
 
 ## Not stored in the cloud

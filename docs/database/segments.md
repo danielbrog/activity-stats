@@ -160,15 +160,16 @@ Resubmitting after `UNPUBLISHED` makes a new verified segment if approved.
 
 ## Routes
 
-**Built so far:** `PUT /segments/{id}` and `GET /segments` (see [server.md](server.md)), and the
-phone syncs personal segments and their review results with them. The rest come with the
+**Built so far:** `PUT /segments/{id}`, `GET /segments`, and submit and withdraw (without the
+duplicate check yet; see [server.md](server.md)). The phone syncs personal segments and their
+review results, but doesn't submit yet. The rest come with the
 review, admin and catalogue slices.
 
 | Route | Who | Work |
 |---|---|---|
 | `PUT /segments/{id}` | rider | Put `SEG#id` if new or not older than stored; else 409 with the stored copy. Each save counts towards the daily edit limit (429 past it) |
 | `GET /segments?since=T` | rider | Query `bySyncedAt`, `syncedAt > T` (the phone asks from 5 minutes before its cursor) |
-| `POST /segments/{id}/submit` | rider | Transaction: check `SEG#id` exists and isn't deleted; review → `SUBMITTED` with `queue`; run the duplicate check |
+| `POST /segments/{id}/submit` | rider | Transaction: check `SEG#id` exists and isn't deleted; review → `SUBMITTED` with `queue`; run the duplicate check (later) |
 | `POST /segments/{id}/withdraw` | rider | Review `SUBMITTED` → `PRIVATE`, remove `queue` |
 | `GET /admin/reviews` | admin | Query `reviewQueue`, then fetch the `SEG#` items |
 | `POST /admin/reviews/{userId}/{id}/approve` | admin | Transaction: Put `VerifiedSegments` (new id, version 1); Put tile rows; review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED` |
@@ -191,7 +192,7 @@ Admin routes check the token's `cognito:groups` for `admins` and refuse with 403
 |---|---|---|---|
 | put segment | put and get an item | — | — |
 | list segments | query `bySyncedAt` only | — | — |
-| submit, withdraw | update the review item (later) | — | — |
+| submit, withdraw | update an item and condition-check one | — | — |
 | list verified (tiles) | — | — | read |
 | admin routes | read and write | read and write | read and write |
 

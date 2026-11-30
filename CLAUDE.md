@@ -34,7 +34,7 @@ time and see the improvement. Solo developer.
   `segments/`, `records/`, `profile/`, `settings/` (screens), `data/` (Room and repositories),
   `sync/` (upload, download, merge), `account/` (Cognito sign-in), `location/`, `export/` (GPX),
   `navigation/`, `ui/` (shared pieces).
-- `backend/`: AWS CDK in TypeScript (us-east-2). API Gateway, six Lambdas, DynamoDB, S3,
+- `backend/`: AWS CDK in TypeScript (us-east-2). API Gateway, seven Lambdas, DynamoDB, S3,
   Cognito. Never built by Gradle, never in the APK. See `backend/README.md`.
 - `docs/database/`: the data model and sync rules, phone and server. Read these before
   changing sync or the schema.

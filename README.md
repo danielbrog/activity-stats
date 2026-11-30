@@ -43,7 +43,7 @@ I built this Android app to track my bike rides. It records a ride with the phon
 ## What it's built with
 
 - **App:** Kotlin and Jetpack Compose. Room stores rides, DataStore stores settings, and WorkManager runs sync in the background. Google's fused location provider supplies GPS. Maps use Maps Compose, and sign-in uses AppAuth.
-- **Backend:** written with the AWS CDK in TypeScript. API Gateway passes requests to six small Lambda functions. Ride summaries, segments and per-account usage counts go in DynamoDB, and the GPS tracks go in S3, checked by the server before they're stored. Cognito handles sign-in, using OAuth 2.0 with PKCE, and its JWTs are checked by API Gateway before any function runs. A few CloudWatch alarms and a $5 monthly budget email me if something goes wrong.
+- **Backend:** written with the AWS CDK in TypeScript. API Gateway passes requests to seven small Lambda functions. Ride summaries, segments and per-account usage counts go in DynamoDB, and the GPS tracks go in S3, checked by the server before they're stored. Cognito handles sign-in, using OAuth 2.0 with PKCE, and its JWTs are checked by API Gateway before any function runs. A few CloudWatch alarms and a $5 monthly budget email me if something goes wrong.
 - **Tests:** JUnit for the app logic, Room tests that run on the phone, and Jest for the backend.
 
 ## How it fits together
@@ -111,7 +111,7 @@ It all runs on the phone, from the saved points, so changing the rules later jus
 **Keeping a public backend safe and cheap.** Anyone with the APK can make an account, so the server can't trust what it's sent:
 - Track uploads go through the API and are checked before they're stored: at most 1 MB, they must unzip within 8 MB (so a "zip bomb" is refused), and every point must be sane. A clean copy is stored, not what was sent.
 - Downloads go through the API too, rather than a link to S3, so each one can be counted.
-- Each account has limits, kept in a `Usage` table: 10 new rides a week, 500 track downloads and 200 edits a day for now ([`usage.ts`](backend/lambda/usage.ts)). Each count is one conditional update, so two requests at once can't both take the last place. Past a limit the phone keeps the change waiting and books a sync for just after the reset.
+- Each account has limits, kept in a `Usage` table: 10 new rides a week, 500 track downloads, 200 edits and 10 segment submissions a day for now ([`usage.ts`](backend/lambda/usage.ts)). Each count is one conditional update, so two requests at once can't both take the last place. Past a limit the phone keeps the change waiting and books a sync for just after the reset.
 - Each Lambda function may only touch what it needs, alarms email me when something fails, and a $5 monthly budget warns me if costs climb.
 
 **Units.** All conversions between km, miles, metres and feet happen in one place, [`Format`](app/src/main/java/com/danielbrog/activitystats/stats/Format.kt), so the screens, charts and notification always agree.

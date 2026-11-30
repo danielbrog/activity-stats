@@ -15,7 +15,7 @@ goes into the APK. The full data model and rules are in
 | Usage counts | DynamoDB `userId` + `period` | For the limits below; rows delete themselves after two weeks |
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
 | API | API Gateway HTTP API | Every route needs a Cognito token; throttled to 20 requests/s |
-| Logic | 6 Lambda functions | Node 22 on ARM |
+| Logic | 7 Lambda functions | Node 22 on ARM |
 
 ## API
 
@@ -27,6 +27,8 @@ goes into the APK. The full data model and rules are in
 | `GET /activities/{id}/track` | The track file itself; `404` if not uploaded yet |
 | `PUT /segments/{id}` | Saves a segment, newer copy wins; its line and sport never change (`400` if they would) |
 | `GET /segments?since=&cursor=` | Segments saved after `since`, 100 per page |
+| `POST /segments/{id}/submit` | Puts a segment in the review queue (`404` if missing or deleted, `409` if public; a repeat is a harmless `200`) |
+| `POST /segments/{id}/withdraw` | Takes a waiting segment out of the queue (`409` if it isn't waiting; a repeat is a harmless `200`) |
 
 **Two clocks.** `updatedAt` comes from the phone and decides which copy is newer. `syncedAt` is
 stamped by the server on every save, and is what "changed since" compares, so a phone with a
@@ -38,7 +40,8 @@ wrong clock can't make another device miss a change.
 |---|---|
 | 10 new rides a week (Monday UTC) | A ride's first track or live summary; retries don't count twice |
 | 500 track downloads a day (UTC) | Every download that finds a file |
-| 200 edits a day (UTC) | Ride renames and deletes, and every segment save |
+| 200 edits a day (UTC) | Ride renames and deletes, every segment save, and withdrawing from review |
+| 10 segment submissions a day (UTC) | Every submit for review |
 
 Past a limit the reply is `429` with `kind`, `limit` and `resetsAt`, which the app tells apart
 from API Gateway's own rate limit, and nothing is stored.
