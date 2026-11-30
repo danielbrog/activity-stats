@@ -62,9 +62,6 @@ android {
         versionName = "0.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        // Cognito's sign-in page sends the user back to this scheme; AppAuth listens for it.
-        manifestPlaceholders["appAuthRedirectScheme"] = "com.danielbrog.activitystats"
     }
 
     signingConfigs {
@@ -89,6 +86,12 @@ android {
                 enable = true
             }
         }
+        // A debug build that installs beside the normal app, with its own data, and signs in
+        // and syncs with the staging backend (STAGING_* in local.properties; see AuthConfig).
+        create("staging") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".staging"
+        }
     }
     compileOptions {
         // Java 17: Maps Compose 9 is compiled for it, and Kotlin can't inline its code into
@@ -100,6 +103,15 @@ android {
         compose = true
         // The sign-in settings from local.properties reach the code as BuildConfig fields.
         buildConfig = true
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        // Cognito's sign-in page sends the user back to this scheme, and AppAuth's redirect
+        // activity listens for it. It is each build's own applicationId (".staging" included),
+        // the same address AuthConfig builds, so the two can't drift apart.
+        variant.manifestPlaceholders.put("appAuthRedirectScheme", variant.applicationId)
     }
 }
 

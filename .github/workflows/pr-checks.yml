@@ -69,8 +69,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       # No local.properties here: the Secrets plugin uses secrets.defaults.properties,
       # so the map is blank and sign-in is off. Fine for checks.
-      - name: Build, unit tests, on-device test compile, ktlint, lint
-        run: ./gradlew assembleDebug testDebugUnitTest compileDebugAndroidTestKotlin ktlintCheck lintDebug --continue
+      # processStagingManifest: the staging build's manifest still merges (its own
+      # applicationId, sign-in scheme and name), without building a second APK.
+      - name: Build, unit tests, on-device test compile, staging manifest, ktlint, lint
+        run: ./gradlew assembleDebug testDebugUnitTest compileDebugAndroidTestKotlin processStagingManifest ktlintCheck lintDebug --continue
       - name: Upload reports
         if: failure()
         uses: actions/upload-artifact@v7

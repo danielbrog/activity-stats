@@ -7,7 +7,8 @@ import java.net.URLEncoder
 /**
  * Where the app signs in and syncs: the Activity Stats backend's Cognito sign-in page, the
  * app's client id there, and the sync API. Read from local.properties at build time (see
- * secrets.defaults.properties). None of it is secret.
+ * secrets.defaults.properties): the staging build uses the STAGING_* settings, every other
+ * build the plain ones. None of it is secret.
  */
 data class AuthConfig(
     /** The hosted sign-in page's base address, like https://x.auth.us-east-2.amazoncognito.com. */
@@ -27,20 +28,48 @@ data class AuthConfig(
     val logoutParameters: Map<String, String>
         get() = mapOf("client_id" to clientId, "logout_uri" to SIGN_OUT_REDIRECT)
 
+    /** The three settings as they come from BuildConfig, before they are checked. */
+    internal data class Settings(val domain: String?, val clientId: String?, val apiUrl: String?)
+
     /** The full logout address, for tests and logs. */
     fun logoutUrl(): String = logoutEndpoint + "?" + logoutParameters.entries.joinToString("&") { (k, v) ->
         "$k=${URLEncoder.encode(v, Charsets.UTF_8.name())}"
     }
 
     companion object {
-        /** Must match SIGN_IN_CALLBACK and SIGN_OUT_CALLBACK in backend/lib/activity-stats-stack.ts. */
-        const val REDIRECT = "com.danielbrog.activitystats://auth/callback"
-        const val SIGN_OUT_REDIRECT = "com.danielbrog.activitystats://auth/signout"
+        /**
+         * Where the sign-in and sign-out pages send the user back to: this build's own link scheme,
+         * its applicationId, so the staging app and the normal app never catch each other's.
+         * Must match signInCallback and signOutCallback in backend/lib/stage.ts.
+         */
+        val REDIRECT = signInRedirect(BuildConfig.APPLICATION_ID)
+        val SIGN_OUT_REDIRECT = signOutRedirect(BuildConfig.APPLICATION_ID)
         val SCOPES = listOf("openid", "email", "profile")
+
+        fun signInRedirect(applicationId: String) = "$applicationId://auth/callback"
+
+        fun signOutRedirect(applicationId: String) = "$applicationId://auth/signout"
+
+        /** The build type that talks to the staging backend (see app/build.gradle.kts). */
+        const val STAGING_BUILD_TYPE = "staging"
 
         /** This build's settings, or null when sign-in isn't set up in it. */
         val current: AuthConfig? by lazy {
-            from(BuildConfig.COGNITO_DOMAIN, BuildConfig.COGNITO_CLIENT_ID, BuildConfig.SYNC_API_URL)
+            forBuildType(
+                BuildConfig.BUILD_TYPE,
+                plain = Settings(BuildConfig.COGNITO_DOMAIN, BuildConfig.COGNITO_CLIENT_ID, BuildConfig.SYNC_API_URL),
+                staging = Settings(
+                    BuildConfig.STAGING_COGNITO_DOMAIN,
+                    BuildConfig.STAGING_COGNITO_CLIENT_ID,
+                    BuildConfig.STAGING_SYNC_API_URL,
+                ),
+            )
+        }
+
+        /** The staging build uses the [staging] settings, every other build the [plain] ones. */
+        internal fun forBuildType(buildType: String, plain: Settings, staging: Settings): AuthConfig? {
+            val chosen = if (buildType == STAGING_BUILD_TYPE) staging else plain
+            return from(chosen.domain, chosen.clientId, chosen.apiUrl)
         }
 
         /**

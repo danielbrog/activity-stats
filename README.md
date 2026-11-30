@@ -140,10 +140,12 @@ The Kotlin code is formatted with [ktlint](https://pinterest.github.io/ktlint/),
 To just use the app, get the APK from [Releases](https://github.com/danielbrog/activity-stats/releases). To build it:
 
 1. Open the project in Android Studio.
-2. Add a Google Maps API key to `local.properties` (git-ignored; [`secrets.defaults.properties`](secrets.defaults.properties) lists the keys it can hold): `MAPS_API_KEY=...`
+2. Add a Google Maps API key to `local.properties` (git-ignored; [`secrets.defaults.properties`](secrets.defaults.properties) lists the keys it can hold): `MAPS_API_KEY=...`. Once that file exists it must list every key from the defaults file, `NOT_SET` where you have no value, or the build fails.
 3. Run it. Recording, rides, records and segments all work without a backend.
 
 Sync is optional: deploy your own backend ([`backend/README.md`](backend/README.md)) and add its outputs to `local.properties` as `COGNITO_DOMAIN` (`SignInUrl`), `COGNITO_CLIENT_ID` (`AppClientId`) and `SYNC_API_URL` (`ApiUrl`). Signed release builds are in [`docs/release.md`](docs/release.md).
+
+The **staging** build variant is a debug build that installs beside the normal app as "Activity Stats (staging)", with its own data, and syncs with the staging backend. It reads the staging stack's outputs from `STAGING_COGNITO_DOMAIN`, `STAGING_COGNITO_CLIENT_ID` and `STAGING_SYNC_API_URL` instead. If your Maps key is limited to certain apps, add `com.danielbrog.activitystats.staging` with the debug SHA-1.
 
 My own account details only live in git-ignored files, and [`scripts/scan_secrets.py`](scripts/scan_secrets.py) checks every change for them before I push. A pre-commit hook runs it on every commit too; turn it on once per clone with `git config core.hooksPath .githooks`.
 
