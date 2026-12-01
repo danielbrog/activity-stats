@@ -294,12 +294,17 @@ class HttpSyncApi(private val apiUrl: String, private val accessToken: String) :
         return parseSegmentPage(body.decodeToString())
     }
 
-    override suspend fun submitSegment(id: String): ReviewResult = review("$apiUrl/segments/$id/submit")
+    override suspend fun submitSegment(id: String): ReviewResult =
+        postSegmentReviewAction("$apiUrl/segments/$id/submit")
 
-    override suspend fun withdrawSegment(id: String): ReviewResult = review("$apiUrl/segments/$id/withdraw")
+    override suspend fun withdrawSegment(id: String): ReviewResult =
+        postSegmentReviewAction("$apiUrl/segments/$id/withdraw")
 
-    /** A POST with no body: both review routes take everything from the token and the path. */
-    private suspend fun review(url: String): ReviewResult {
+    /**
+     * Sends a submit or withdraw (a POST with no body: both routes take everything from the
+     * token and the path) and reads the reply.
+     */
+    private suspend fun postSegmentReviewAction(url: String): ReviewResult {
         val (code, reply) = request("POST", url, ByteArray(0), emptyMap())
         return reviewResultOf(code, reply.decodeToString())
     }
