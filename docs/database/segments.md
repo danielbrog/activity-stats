@@ -38,7 +38,8 @@ today is in [phone.md](phone.md) and [server.md](server.md).
 | `syncState` | TEXT | no | `'LOCAL_ONLY'` | as for rides |
 
 `status`, `submittedAt`, `decidedAt`, `reviewNote` and `verifiedSegmentId` are a read-only copy
-of what the server decided; on the phone only Submit and Withdraw change them.
+of what the server decided; on the phone they change only when the sync brings down the
+server's decision, or when Submit and Withdraw save the server's reply.
 
 ### `verified_segments`: downloaded public segments
 
@@ -162,8 +163,8 @@ Resubmitting after `UNPUBLISHED` makes a new verified segment if approved.
 
 **Built so far:** `PUT /segments/{id}`, `GET /segments`, and submit and withdraw (without the
 duplicate check yet; see [server.md](server.md)). The phone syncs personal segments and their
-review results, but doesn't submit yet. The rest come with the
-review, admin and catalogue slices.
+review results, and Settings → Submit a segment submits and withdraws (saving the reply's review
+at once, then asking for a sync). The rest come with the admin and catalogue slices.
 
 | Route | Who | Work |
 |---|---|---|

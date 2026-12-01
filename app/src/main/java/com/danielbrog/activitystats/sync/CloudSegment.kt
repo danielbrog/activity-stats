@@ -123,6 +123,27 @@ internal fun parseSegmentPage(body: String): CloudSegmentPage {
 
 private fun JsonObject.kindOf(): String? = (this["kind"] as? JsonPrimitive)?.contentOrNull
 
+/** [element] read as a review item, or null when it is anything else (JSON null included). */
+private fun reviewOf(element: JsonElement?): CloudReview? {
+    if (element !is JsonObject || element.kindOf() != "review") return null
+    return RideSummary.json.decodeFromJsonElement(CloudReview.serializer(), element)
+}
+
+/**
+ * The review in a 200 reply to `POST /segments/{id}/submit` or `/withdraw`, labelled as the
+ * listing labels it (`{"kind":"review",…}`). Null when the reply isn't one.
+ */
+internal fun parseReview(body: String): CloudReview? =
+    // Neither call suspends, so runCatching can't swallow a coroutine cancellation.
+    runCatching { reviewOf(RideSummary.json.parseToJsonElement(body)) }.getOrNull()
+
+/**
+ * The server's review from a 409 reply to submit or withdraw: `{"error":…,"current":{…}}`, where
+ * `current` is null when the segment has no review. Null in that case and for any other reply.
+ */
+internal fun parseReviewConflict(body: String): CloudReview? =
+    runCatching { reviewOf(RideSummary.json.parseToJsonElement(body).jsonObject["current"]) }.getOrNull()
+
 /**
  * The cloud's copy from a 409 or 400 reply to `PUT /segments/{id}`:
  * `{"applied":false,"current":{"kind":"segment",…}}`. Null when the reply has no copy or isn't

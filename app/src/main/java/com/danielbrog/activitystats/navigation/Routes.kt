@@ -32,6 +32,10 @@ object GpsDetailsRoute
 @Serializable
 object SettingsRoute
 
+/** Sending your segments for review, so they can become public; opened from Settings. */
+@Serializable
+object SubmitSegmentsRoute
+
 /** Making a segment from part of a ride, by the ride's activity id; opened from the ride. */
 @Serializable
 data class CreateSegmentRoute(val rideId: String)

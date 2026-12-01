@@ -1,0 +1,143 @@
+package com.danielbrog.activitystats.segments
+
+import com.danielbrog.activitystats.data.SegmentEntity
+import com.danielbrog.activitystats.data.SegmentStatus
+import com.danielbrog.activitystats.data.SyncState
+import com.danielbrog.activitystats.segments.ui.SubmitOption
+import com.danielbrog.activitystats.segments.ui.buttonLabelOf
+import com.danielbrog.activitystats.segments.ui.reviewMessage
+import com.danielbrog.activitystats.segments.ui.reviewPlanOf
+import com.danielbrog.activitystats.segments.ui.submitListOf
+import com.danielbrog.activitystats.segments.ui.submitOptionOf
+import com.danielbrog.activitystats.sync.CloudReview
+import com.danielbrog.activitystats.sync.ReviewResult
+import com.danielbrog.activitystats.sync.ReviewTally
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Which segments the submit screen lists and offers, what its button does, and what it says afterwards. */
+class SubmitSegmentsRulesTest {
+
+    private fun segment(
+        id: String = "s",
+        userId: String? = "me",
+        status: SegmentStatus = SegmentStatus.PRIVATE,
+        syncState: SyncState = SyncState.SYNCED,
+        deletedAt: Long? = null,
+    ) = SegmentEntity(
+        id = id,
+        userId = userId,
+        name = "Hill",
+        path = "",
+        distanceMeters = 100.0,
+        createdAt = 0,
+        updatedAt = 0,
+        deletedAt = deletedAt,
+        syncState = syncState,
+        status = status,
+    )
+
+    @Test
+    fun aBackedUpSegmentThatIsntWaitingOrPublicCanBeSubmitted() {
+        for (status in listOf(SegmentStatus.PRIVATE, SegmentStatus.REJECTED, SegmentStatus.UNPUBLISHED)) {
+            assertEquals("$status", SubmitOption.Submit, submitOptionOf(segment(status = status)))
+        }
+    }
+
+    @Test
+    fun aSegmentWaitingToSyncCanBeSubmittedButOneNotGoingToTheServerCant() {
+        // A rename waiting to go up: the server already has the segment.
+        assertEquals(SubmitOption.Submit, submitOptionOf(segment(syncState = SyncState.PENDING)))
+        for (state in listOf(SyncState.LOCAL_ONLY, SyncState.FAILED)) {
+            assertEquals("$state", SubmitOption.NotBackedUp, submitOptionOf(segment(syncState = state)))
+        }
+    }
+
+    @Test
+    fun aWaitingSegmentCanBeWithdrawnAndAPublicOneHasNothing() {
+        assertEquals(SubmitOption.Withdraw, submitOptionOf(segment(status = SegmentStatus.SUBMITTED)))
+        // Even before it is backed up again after a rename: withdraw only needs the review.
+        assertEquals(
+            SubmitOption.Withdraw,
+            submitOptionOf(segment(status = SegmentStatus.SUBMITTED, syncState = SyncState.PENDING)),
+        )
+        assertEquals(SubmitOption.None, submitOptionOf(segment(status = SegmentStatus.PUBLIC)))
+    }
+
+    @Test
+    fun onlyYourOwnSegmentsNotDeletedAreListed() {
+        val all = listOf(
+            segment(id = "mine"),
+            segment(id = "deleted", deletedAt = 1),
+            segment(id = "someone else's", userId = "other"),
+            segment(id = "made signed out", userId = null),
+        )
+        assertEquals(listOf("mine"), submitListOf(all, "me").map { it.id })
+    }
+
+    @Test
+    fun theButtonSubmitsTickedNewOnesAndWithdrawsTickedWaitingOnes() {
+        val all = listOf(
+            segment(id = "new"),
+            segment(id = "waiting", status = SegmentStatus.SUBMITTED),
+            segment(id = "public", status = SegmentStatus.PUBLIC),
+            segment(id = "local", syncState = SyncState.LOCAL_ONLY),
+            segment(id = "unticked"),
+        )
+        val plan = reviewPlanOf(all, setOf("new", "waiting", "public", "local", "gone"))
+        assertEquals(listOf("new"), plan.submit)
+        assertEquals(listOf("waiting"), plan.withdraw)
+        assertEquals("Submit 1  ·  Withdraw 1", buttonLabelOf(plan))
+        assertTrue(reviewPlanOf(all, emptySet()).isEmpty)
+        assertEquals("Withdraw 1", buttonLabelOf(reviewPlanOf(all, setOf("waiting"))))
+    }
+
+    @Test
+    fun theMessageCountsEachOutcomeOfBoth() {
+        val submitted = ReviewTally()
+            .add(ReviewResult.Done(CloudReview(segmentId = "a", status = "SUBMITTED", syncedAt = 1)))
+            .add(ReviewResult.Done(CloudReview(segmentId = "b", status = "SUBMITTED", syncedAt = 1)))
+            .add(ReviewResult.NotFound)
+            .add(ReviewResult.NotAllowed(null))
+        val withdrawn = ReviewTally()
+            .add(ReviewResult.Done(CloudReview(segmentId = "c", status = "PRIVATE", syncedAt = 1)))
+            .add(ReviewResult.NotAllowed(null))
+        assertEquals(
+            "Submitted 2 segments for review. 1 segment not on the server yet: try again once backed up. " +
+                "1 segment already public. Withdrew 1 segment: private again. 1 segment no longer waiting for review.",
+            reviewMessage(submitted, withdrawn),
+        )
+        assertEquals("Nothing was sent.", reviewMessage(ReviewTally(), ReviewTally()))
+    }
+
+    @Test
+    fun limitsFailuresSignInAndConnectionTroubleAreMentioned() {
+        val none = ReviewTally()
+        assertEquals(
+            "Today's submit limit is reached; the rest can go tomorrow.",
+            reviewMessage(none.add(ReviewResult.LimitReached(5)), none),
+        )
+        assertEquals(
+            "Today's edit limit is reached; withdraw the rest tomorrow.",
+            reviewMessage(none, none.add(ReviewResult.LimitReached(5))),
+        )
+        assertEquals("1 segment couldn't be submitted. Try again.", reviewMessage(none.addFailure(), none))
+        assertEquals("1 segment couldn't be withdrawn. Try again.", reviewMessage(none, none.addFailure()))
+        // Said once, whichever half ran into it.
+        assertEquals(
+            "Couldn't confirm your sign-in. Try again.",
+            reviewMessage(none.withSignInRejected(), none.withSignInRejected()),
+        )
+        assertEquals("Couldn't reach the server. Try again.", reviewMessage(none, none.withUnreachable()))
+    }
+
+    @Test
+    fun aLimitSignInOrConnectionTroubleStopsABatch() {
+        assertTrue(ReviewTally().add(ReviewResult.LimitReached(5)).stopped)
+        assertFalse(ReviewTally().add(ReviewResult.NotFound).stopped)
+        assertTrue(ReviewTally().withSignInRejected().stopped)
+        assertTrue(ReviewTally().withUnreachable().stopped)
+    }
+}

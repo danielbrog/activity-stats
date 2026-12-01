@@ -40,6 +40,28 @@ sealed interface SegmentPutResult {
 }
 
 /**
+ * What a reply to `POST /segments/{id}/submit` or `/withdraw` means. A sealed interface: every
+ * kind of result is listed here, so a `when` over one must handle them all. Network trouble and
+ * replies worth retrying are an [IOException] instead.
+ */
+sealed interface ReviewResult {
+    /** Done, or it already was (a repeat is harmless): the review as the server now has it. */
+    data class Done(val review: CloudReview) : ReviewResult
+
+    /** The segment isn't on the server, or is deleted there (a 404). */
+    data object NotFound : ReviewResult
+
+    /** Its review status doesn't allow this (a 409); [current] is the server's, null if none. */
+    data class NotAllowed(val current: CloudReview?) : ReviewResult
+
+    /** Today's submits (or edits, for a withdraw) are used up; the server counts again from [resetsAt]. */
+    data class LimitReached(val resetsAt: Long) : ReviewResult
+
+    /** Refused for another reason; retrying won't help. */
+    data class Rejected(val code: Int) : ReviewResult
+}
+
+/**
  * The server refused a request for one ride in a way retrying won't fix. Only that ride is
  * skipped. Network trouble is an [IOException] instead, which means "try again later".
  */
@@ -65,7 +87,7 @@ class DownloadLimitReachedException(val resetsAt: Long) : Exception("Daily downl
 class EditLimitReachedException(val resetsAt: Long) : Exception("Daily edit limit reached")
 
 /**
- * A usage limit's reply: which limit ([kind]: `rides`, `downloads` or `edits`; null from a
+ * A usage limit's reply: which limit ([kind]: `rides`, `downloads`, `edits` or `submits`; null from a
  * backend from before kinds, which only had the ride limit), and when it resets.
  */
 internal class UsageLimit(val kind: String?, val resetsAt: Long)
@@ -145,6 +167,23 @@ internal fun segmentPutResultOf(code: Int, body: String): SegmentPutResult {
 }
 
 /**
+ * What a reply to `POST /segments/{id}/submit` or `/withdraw` means. Plain Kotlin, unit-tested.
+ * Any limit's 429 (`submits` for a submit, `edits` for a withdraw) is [ReviewResult.LimitReached];
+ * a 200 without a review in it is treated as a refusal. Throws an [IOException] for a reply worth
+ * retrying (a 503 after a race among them).
+ */
+internal fun reviewResultOf(code: Int, body: String): ReviewResult {
+    usageLimitOf(code, body)?.let { return ReviewResult.LimitReached(it.resetsAt) }
+    if (code == 404) return ReviewResult.NotFound
+    if (code == 409) return ReviewResult.NotAllowed(parseReviewConflict(body))
+    return when (outcomeOf(code)) {
+        Outcome.Ok -> parseReview(body)?.let { ReviewResult.Done(it) } ?: ReviewResult.Rejected(code)
+        Outcome.Retry -> throw retryFor(code)
+        Outcome.Skip -> ReviewResult.Rejected(code)
+    }
+}
+
+/**
  * What a reply to `GET /activities/{id}/track` means. Plain Kotlin, unit-tested: the file's
  * bytes, or null if it has none yet (404). Throws [DownloadLimitReachedException] past the
  * day's limit, an [IOException] for a reply worth retrying (API Gateway's own 429 among them),
@@ -195,14 +234,22 @@ interface SegmentSyncApi {
     suspend fun listSegments(since: Long, page: String?): CloudSegmentPage
 }
 
+/** Submitting a segment for review and withdrawing it, asked for from the screen, not the sync. */
+interface SegmentReviewApi {
+    suspend fun submitSegment(id: String): ReviewResult
+
+    suspend fun withdrawSegment(id: String): ReviewResult
+}
+
 /**
- * [SyncApi] and [SegmentSyncApi] over HTTPS with [HttpURLConnection], like
+ * [SyncApi], [SegmentSyncApi] and [SegmentReviewApi] over HTTPS with [HttpURLConnection], like
  * [com.danielbrog.activitystats.account.AccountHttp]. [accessToken] must be fresh: it lasts an
  * hour, longer than one sync takes.
  */
 class HttpSyncApi(private val apiUrl: String, private val accessToken: String) :
     SyncApi,
-    SegmentSyncApi {
+    SegmentSyncApi,
+    SegmentReviewApi {
 
     override suspend fun putActivity(id: String, summary: RideSummary): PutResult {
         val (code, reply) = request("PUT", "$apiUrl/activities/$id", summary.toJson().toByteArray(), JSON_HEADERS)
@@ -245,6 +292,16 @@ class HttpSyncApi(private val apiUrl: String, private val accessToken: String) :
         val (code, body) = request("GET", "$apiUrl/segments?since=$since$cursor", null, emptyMap())
         throwUnlessOk(code)
         return parseSegmentPage(body.decodeToString())
+    }
+
+    override suspend fun submitSegment(id: String): ReviewResult = review("$apiUrl/segments/$id/submit")
+
+    override suspend fun withdrawSegment(id: String): ReviewResult = review("$apiUrl/segments/$id/withdraw")
+
+    /** A POST with no body: both review routes take everything from the token and the path. */
+    private suspend fun review(url: String): ReviewResult {
+        val (code, reply) = request("POST", url, ByteArray(0), emptyMap())
+        return reviewResultOf(code, reply.decodeToString())
     }
 
     /**
