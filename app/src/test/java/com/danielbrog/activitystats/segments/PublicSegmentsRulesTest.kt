@@ -3,14 +3,15 @@ package com.danielbrog.activitystats.segments
 import com.danielbrog.activitystats.data.SegmentEntity
 import com.danielbrog.activitystats.data.SegmentStatus
 import com.danielbrog.activitystats.data.SyncState
-import com.danielbrog.activitystats.segments.ui.ReviewAction
+import com.danielbrog.activitystats.segments.ui.SegmentReviewAction
 import com.danielbrog.activitystats.segments.ui.SegmentSection
+import com.danielbrog.activitystats.segments.ui.activeSegmentsOf
 import com.danielbrog.activitystats.segments.ui.buttonLabelOf
-import com.danielbrog.activitystats.segments.ui.ownedSegmentsOf
-import com.danielbrog.activitystats.segments.ui.reviewActionOf
 import com.danielbrog.activitystats.segments.ui.reviewMessage
 import com.danielbrog.activitystats.segments.ui.reviewPlanOf
 import com.danielbrog.activitystats.segments.ui.sectionsOf
+import com.danielbrog.activitystats.segments.ui.segmentReviewActionOf
+import com.danielbrog.activitystats.segments.ui.statusTextOf
 import com.danielbrog.activitystats.sync.CloudReview
 import com.danielbrog.activitystats.sync.ReviewResult
 import com.danielbrog.activitystats.sync.ReviewTally
@@ -44,28 +45,44 @@ class PublicSegmentsRulesTest {
     @Test
     fun aBackedUpSegmentThatIsntWaitingOrPublicCanBeSubmitted() {
         for (status in listOf(SegmentStatus.PRIVATE, SegmentStatus.REJECTED, SegmentStatus.UNPUBLISHED)) {
-            assertEquals("$status", ReviewAction.Submit, reviewActionOf(segment(status = status)))
+            assertEquals("$status", SegmentReviewAction.Submit, segmentReviewActionOf(segment(status = status)))
         }
     }
 
     @Test
     fun aSegmentWaitingToSyncCanBeSubmittedButOneNotGoingToTheServerCant() {
         // A rename waiting to go up: the server already has the segment.
-        assertEquals(ReviewAction.Submit, reviewActionOf(segment(syncState = SyncState.PENDING)))
+        assertEquals(SegmentReviewAction.Submit, segmentReviewActionOf(segment(syncState = SyncState.PENDING)))
         for (state in listOf(SyncState.LOCAL_ONLY, SyncState.FAILED)) {
-            assertEquals("$state", ReviewAction.NotBackedUp, reviewActionOf(segment(syncState = state)))
+            // Nothing to do with it, and its row says why.
+            assertEquals("$state", SegmentReviewAction.None, segmentReviewActionOf(segment(syncState = state)))
+            assertEquals("$state", "Not backed up yet", statusTextOf(segment(syncState = state)))
         }
     }
 
     @Test
     fun aWaitingSegmentCanBeWithdrawnAndAPublicOneHasNothing() {
-        assertEquals(ReviewAction.Withdraw, reviewActionOf(segment(status = SegmentStatus.SUBMITTED)))
+        assertEquals(SegmentReviewAction.Withdraw, segmentReviewActionOf(segment(status = SegmentStatus.SUBMITTED)))
         // Even before it is backed up again after a rename: withdraw only needs the review.
         assertEquals(
-            ReviewAction.Withdraw,
-            reviewActionOf(segment(status = SegmentStatus.SUBMITTED, syncState = SyncState.PENDING)),
+            SegmentReviewAction.Withdraw,
+            segmentReviewActionOf(segment(status = SegmentStatus.SUBMITTED, syncState = SyncState.PENDING)),
         )
-        assertEquals(ReviewAction.None, reviewActionOf(segment(status = SegmentStatus.PUBLIC)))
+        assertEquals(SegmentReviewAction.None, segmentReviewActionOf(segment(status = SegmentStatus.PUBLIC)))
+    }
+
+    @Test
+    fun eachRowSaysItsStatus() {
+        assertEquals("Private", statusTextOf(segment()))
+        assertEquals("Waiting for review", statusTextOf(segment(status = SegmentStatus.SUBMITTED)))
+        assertEquals("Not approved", statusTextOf(segment(status = SegmentStatus.REJECTED)))
+        assertEquals("Taken down", statusTextOf(segment(status = SegmentStatus.UNPUBLISHED)))
+        assertEquals("Public", statusTextOf(segment(status = SegmentStatus.PUBLIC)))
+        // A waiting or public one is on the server already, whatever its sync state.
+        assertEquals(
+            "Waiting for review",
+            statusTextOf(segment(status = SegmentStatus.SUBMITTED, syncState = SyncState.FAILED)),
+        )
     }
 
     @Test
@@ -76,7 +93,7 @@ class PublicSegmentsRulesTest {
             segment(id = "someone else's", userId = "other"),
             segment(id = "made signed out", userId = null),
         )
-        assertEquals(listOf("mine"), ownedSegmentsOf(all, "me").map { it.id })
+        assertEquals(listOf("mine"), activeSegmentsOf(all, "me").map { it.id })
     }
 
     @Test

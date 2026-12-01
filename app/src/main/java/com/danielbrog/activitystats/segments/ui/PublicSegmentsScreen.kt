@@ -228,8 +228,7 @@ private fun SegmentRow(
     unit: DistanceUnit,
     onToggle: () -> Unit,
 ) {
-    val option = reviewActionOf(segment)
-    val canTick = option == ReviewAction.Submit || option == ReviewAction.Withdraw
+    val canTick = segmentReviewActionOf(segment) != SegmentReviewAction.None
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -253,7 +252,7 @@ private fun SegmentRow(
         Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
             Text(segment.name, style = MaterialTheme.typography.titleMedium)
             Text(
-                "${Format.distance(segment.distanceMeters, unit)}  ·  ${statusText(segment, option)}",
+                "${Format.distance(segment.distanceMeters, unit)}  ·  ${statusTextOf(segment)}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -272,17 +271,6 @@ private fun SegmentRow(
 
 /** The same width on every row, box or not, so the names line up. */
 private val TICK_SLOT = 48.dp
-
-private fun statusText(segment: SegmentEntity, option: ReviewAction): String = when {
-    option == ReviewAction.NotBackedUp -> "Not backed up yet"
-    else -> when (segment.status) {
-        SegmentStatus.PRIVATE -> "Private"
-        SegmentStatus.SUBMITTED -> "Waiting for review"
-        SegmentStatus.PUBLIC -> "Public"
-        SegmentStatus.REJECTED -> "Not approved"
-        SegmentStatus.UNPUBLISHED -> "Taken down"
-    }
-}
 
 @Composable
 private fun Centered(content: @Composable () -> Unit) {

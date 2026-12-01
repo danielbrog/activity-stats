@@ -29,38 +29,46 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** What the Public segments screen offers for one of your segments. */
-enum class ReviewAction {
+/**
+ * What ticking a segment on the Public segments screen does: an action, not a status (that is
+ * [SegmentStatus]). Why there is nothing to do, such as not being backed up, is shown in its
+ * row's text ([statusTextOf]), not here.
+ */
+enum class SegmentReviewAction {
     /**
-     * Private, rejected or taken down, and synced or waiting to sync: can be ticked and submitted.
-     * One waiting to sync is usually already on the server (a rename waiting to go up); if it
-     * isn't yet, the server says so and the screen asks to try again once backed up.
+     * Private, rejected or taken down, and going to the server: ticking submits it. One waiting
+     * to sync is usually already there (a rename waiting to go up); if it isn't yet, the server
+     * says so and the screen asks to try again once backed up.
      */
     Submit,
 
-    /** Could be submitted, but isn't going to the server: no account, or the server refused it. */
-    NotBackedUp,
-
-    /** Waiting for review: can be withdrawn. */
+    /** Waiting for review: ticking withdraws it. */
     Withdraw,
 
-    /** Public already: nothing to do here. */
+    /** Nothing to do: public already, or not going to the server (no account, or refused). */
     None,
 }
 
-/** Plain Kotlin, unit-tested: what [segment] can do on the Public segments screen. */
-internal fun reviewActionOf(segment: SegmentEntity): ReviewAction = when (segment.status) {
-    SegmentStatus.SUBMITTED -> ReviewAction.Withdraw
-    SegmentStatus.PUBLIC -> ReviewAction.None
+/**
+ * Whether [segment] is, or is about to be, on the server: synced, or waiting to sync. One made
+ * without an account, or that the server refused, isn't going there.
+ */
+internal fun reachesServer(segment: SegmentEntity): Boolean =
+    segment.syncState == SyncState.SYNCED || segment.syncState == SyncState.PENDING
+
+/** Plain Kotlin, unit-tested: what ticking [segment] does on the Public segments screen. */
+internal fun segmentReviewActionOf(segment: SegmentEntity): SegmentReviewAction = when (segment.status) {
+    SegmentStatus.SUBMITTED -> SegmentReviewAction.Withdraw
+    SegmentStatus.PUBLIC -> SegmentReviewAction.None
     SegmentStatus.PRIVATE, SegmentStatus.REJECTED, SegmentStatus.UNPUBLISHED ->
-        when (segment.syncState) {
-            SyncState.SYNCED, SyncState.PENDING -> ReviewAction.Submit
-            SyncState.LOCAL_ONLY, SyncState.FAILED -> ReviewAction.NotBackedUp
-        }
+        if (reachesServer(segment)) SegmentReviewAction.Submit else SegmentReviewAction.None
 }
 
-/** The segments [userId] owns, not deleted: the ones the screen lists. Plain Kotlin, unit-tested. */
-internal fun ownedSegmentsOf(segments: List<SegmentEntity>, userId: String): List<SegmentEntity> =
+/**
+ * [userId]'s active segments: the ones they own that aren't deleted, which the screen lists.
+ * "Active" as in `SegmentDao.activeSegments`. Plain Kotlin, unit-tested.
+ */
+internal fun activeSegmentsOf(segments: List<SegmentEntity>, userId: String): List<SegmentEntity> =
     segments.filter { it.userId == userId && it.deletedAt == null }
 
 /** The screen's lists, in the order shown. */
@@ -105,8 +113,8 @@ internal data class ReviewPlan(val submit: List<String>, val withdraw: List<Stri
 internal fun reviewPlanOf(segments: List<SegmentEntity>, selected: Set<String>): ReviewPlan {
     val ticked = segments.filter { it.id in selected }
     return ReviewPlan(
-        submit = ticked.filter { reviewActionOf(it) == ReviewAction.Submit }.map { it.id },
-        withdraw = ticked.filter { reviewActionOf(it) == ReviewAction.Withdraw }.map { it.id },
+        submit = ticked.filter { segmentReviewActionOf(it) == SegmentReviewAction.Submit }.map { it.id },
+        withdraw = ticked.filter { segmentReviewActionOf(it) == SegmentReviewAction.Withdraw }.map { it.id },
     )
 }
 
@@ -139,7 +147,7 @@ class PublicSegmentsViewModel(application: Application) : AndroidViewModel(appli
             AccountState.SignedOut -> PublicSegmentsScreenState.SignedOut
             is AccountState.SignedIn -> PublicSegmentsScreenState.Ready(
                 account.userId,
-                ownedSegmentsOf(all, account.userId),
+                activeSegmentsOf(all, account.userId),
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), PublicSegmentsScreenState.Loading)

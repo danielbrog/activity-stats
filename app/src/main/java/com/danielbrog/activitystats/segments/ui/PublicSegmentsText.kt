@@ -1,5 +1,7 @@
 package com.danielbrog.activitystats.segments.ui
 
+import com.danielbrog.activitystats.data.SegmentEntity
+import com.danielbrog.activitystats.data.SegmentStatus
 import com.danielbrog.activitystats.sync.ReviewTally
 
 // What the Public segments screen says after sending: kept here, with the screen, rather than in the sync layer.
@@ -28,5 +30,21 @@ internal fun buttonLabelOf(plan: ReviewPlan): String = listOfNotNull(
     plan.submit.size.takeIf { it > 0 }?.let { "Submit $it" },
     plan.withdraw.size.takeIf { it > 0 }?.let { "Withdraw $it" },
 ).joinToString("  ·  ").ifEmpty { "Tick segments to submit or withdraw" }
+
+/** A segment's status as its row shows it. Plain Kotlin, unit-tested. */
+internal fun statusTextOf(segment: SegmentEntity): String = when {
+    // Only a segment that could still go up says so; one waiting or public is there already.
+    segment.status in NOT_YET_SENT && !reachesServer(segment) -> "Not backed up yet"
+    else -> when (segment.status) {
+        SegmentStatus.PRIVATE -> "Private"
+        SegmentStatus.SUBMITTED -> "Waiting for review"
+        SegmentStatus.PUBLIC -> "Public"
+        SegmentStatus.REJECTED -> "Not approved"
+        SegmentStatus.UNPUBLISHED -> "Taken down"
+    }
+}
+
+/** The statuses a segment can be submitted from. */
+private val NOT_YET_SENT = setOf(SegmentStatus.PRIVATE, SegmentStatus.REJECTED, SegmentStatus.UNPUBLISHED)
 
 private fun segments(n: Int) = if (n == 1) "1 segment" else "$n segments"
