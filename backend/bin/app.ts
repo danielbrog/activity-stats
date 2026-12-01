@@ -25,5 +25,5 @@ new ActivityStatsStack(app, stage.stackId, {
   alarmEmail,
   // A fixed account: CDK refuses to deploy if the CLI is signed in to any other.
   env: { account, region: REGION },
-  description: `Activity Stats (${stage.name}): sign-in, ride summaries, track files and the sync API`,
+  description: `Activity Stats (${stage.name}): sign-in, ride summaries, segments, track files, the sync API and the admin site`,
 });

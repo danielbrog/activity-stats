@@ -407,9 +407,13 @@ describe('ActivityStatsStack (staging)', () => {
       expect(t.Properties.DeletionProtectionEnabled).not.toBe(true);
       expect(t.Properties.PointInTimeRecoverySpecification?.PointInTimeRecoveryEnabled).not.toBe(true);
     }
-    staging.hasResource('AWS::S3::Bucket', { DeletionPolicy: 'Delete' });
-    // A bucket must be empty to delete, so CDK's auto-delete function empties it first.
-    staging.resourceCountIs('Custom::S3AutoDeleteObjects', 1);
+    const buckets = Object.values(staging.findResources('AWS::S3::Bucket'));
+    expect(buckets).toHaveLength(2);
+    for (const b of buckets) expect(b.DeletionPolicy).toBe('Delete');
+    // A bucket must be empty to delete, so CDK's auto-delete function empties it first: the
+    // track bucket and the admin site's.
+    staging.resourceCountIs('Custom::S3AutoDeleteObjects', 2);
+    staging.resourceCountIs('AWS::CloudFront::Distribution', 1);
   });
 
   test('has the same API, functions and limits as prod', () => {
