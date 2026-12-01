@@ -30,6 +30,7 @@ I built this Android app to track my bike rides. It records a ride with the phon
 - Every ride that covers it, in the same direction and without stopping, gets an effort with its time. A ride that laps a segment gets one effort per lap.
 - A segment's page shows its line, distance, best time and every effort. A ride's page shows its efforts too.
 - Segments can be renamed or deleted, like rides.
+- From Settings, I can submit a segment for review, the first step towards public segments. It's tucked away on purpose: nothing is shared unless I ask.
 
 **Sync** (optional; everything else works without an account)
 - I sign in through Amazon Cognito. Rides upload when I finish, rename or delete them, and the app syncs whenever I open it.

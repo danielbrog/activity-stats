@@ -43,6 +43,7 @@ import com.danielbrog.activitystats.location.GPSDisplayScreen
 import com.danielbrog.activitystats.profile.ProfileScreen
 import com.danielbrog.activitystats.records.RecordsScreen
 import com.danielbrog.activitystats.segments.ui.CreateSegmentScreen
+import com.danielbrog.activitystats.segments.ui.PublicSegmentsScreen
 import com.danielbrog.activitystats.segments.ui.SegmentDetailScreen
 import com.danielbrog.activitystats.settings.SettingsScreen
 
@@ -77,7 +78,8 @@ private const val FADE_IN_MS = 210
 /** Screens that open on top of a tab, without the bottom bar, and slide in from the side. */
 private fun NavDestination.opensOnTop(): Boolean =
     hasRoute<RideDetailRoute>() || hasRoute<AccountRoute>() || hasRoute<GpsDetailsRoute>() ||
-        hasRoute<SettingsRoute>() || hasRoute<CreateSegmentRoute>() || hasRoute<SegmentDetailRoute>()
+        hasRoute<SettingsRoute>() || hasRoute<PublicSegmentsRoute>() || hasRoute<CreateSegmentRoute>() ||
+        hasRoute<SegmentDetailRoute>()
 
 private fun fadeThroughIn(): EnterTransition = fadeIn(tween(FADE_IN_MS, delayMillis = FADE_OUT_MS))
 
@@ -127,7 +129,7 @@ private fun Opaque(content: @Composable () -> Unit) {
 /**
  * The app's screens and how to move between them. Record, Profile and Records are tabs in a
  * bottom bar, switched with a quick fade; Profile holds History, Segments and Stats tabs of
- * its own. Ride detail, Create segment, Segment detail, Account, Settings and GPS details slide
+ * its own. Ride detail, Create segment, Segment detail, Account, Settings, Public segments and GPS details slide
  * in on top of them, without the bar, and Back slides them away again.
  */
 @Composable
@@ -249,7 +251,20 @@ fun AppNavigation(modifier: Modifier = Modifier, navController: NavHostControlle
                 Opaque { AccountScreen(onBack = { navController.popBackStack() }) }
             }
             composable<SettingsRoute> {
-                Opaque { SettingsScreen(onBack = { navController.popBackStack() }) }
+                Opaque {
+                    SettingsScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenPublicSegments = { navController.navigate(PublicSegmentsRoute) },
+                    )
+                }
+            }
+            composable<PublicSegmentsRoute> {
+                Opaque {
+                    PublicSegmentsScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenAccount = { navController.navigate(AccountRoute) },
+                    )
+                }
             }
             composable<GpsDetailsRoute> {
                 Opaque { GPSDisplayScreen(onBack = { navController.popBackStack() }) }

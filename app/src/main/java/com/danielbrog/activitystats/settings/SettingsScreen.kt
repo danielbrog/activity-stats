@@ -1,5 +1,6 @@
 package com.danielbrog.activitystats.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,10 +41,16 @@ import com.danielbrog.activitystats.ui.theme.ActivityStatsTheme
 
 /**
  * App settings, opened from the gear on the Profile screen: units, speed or pace, and
- * auto-pause. The only place they are changed; the whole app follows them.
+ * auto-pause. The only place they are changed; the whole app follows them. At the bottom, out of
+ * the way, [onOpenPublicSegments] opens Public segments.
  */
 @Composable
-fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier, viewModel: SettingsViewModel = viewModel()) {
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onOpenPublicSegments: () -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: SettingsViewModel = viewModel(),
+) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     SettingsContent(
         settings = settings,
@@ -51,6 +58,7 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier, viewModel:
         onUnitChange = viewModel::setUnit,
         onSpeedDisplayChange = viewModel::setSpeedDisplay,
         onAutoPauseChange = viewModel::setAutoPause,
+        onOpenPublicSegments = onOpenPublicSegments,
         modifier = modifier,
     )
 }
@@ -63,6 +71,7 @@ private fun SettingsContent(
     onUnitChange: (DistanceUnit) -> Unit,
     onSpeedDisplayChange: (SpeedDisplay) -> Unit,
     onAutoPauseChange: (Boolean) -> Unit,
+    onOpenPublicSegments: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
@@ -142,6 +151,22 @@ private fun SettingsContent(
             }
             Switch(checked = settings.autoPause, onCheckedChange = null)
         }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        SectionTitle("Public segments")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = "Open", role = Role.Button, onClick = onOpenPublicSegments)
+                .padding(vertical = 12.dp),
+        ) {
+            Text("Your segments", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Submit them for review, and see which are waiting or public.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -181,6 +206,7 @@ private fun SettingsPreview() {
             onUnitChange = {},
             onSpeedDisplayChange = {},
             onAutoPauseChange = {},
+            onOpenPublicSegments = {},
         )
     }
 }
