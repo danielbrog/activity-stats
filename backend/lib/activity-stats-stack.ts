@@ -16,6 +16,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
+import { AdminSite } from './admin-site';
 import { Stage } from './stage';
 
 /** The index the sync pull reads: a user's rides ordered by when the server last saved them. */
@@ -43,6 +44,7 @@ export interface ActivityStatsStackProps extends StackProps {
  * - DynamoDB: one item per ride summary, keyed on userId and activityId.
  * - S3: one private, gzipped track file per ride, reached only through short-lived links.
  * - An HTTP API whose every route needs a valid Cognito token, in front of the Lambdas.
+ * - The admin-only website for segment review: static files on CloudFront (lib/admin-site.ts).
  *
  * - Alarms and a monthly budget that email when something breaks or costs climb (prod only).
  *
@@ -279,6 +281,9 @@ export class ActivityStatsStack extends Stack {
     const apiStage = api.defaultStage!.node.defaultChild as apigw.CfnStage;
     apiStage.defaultRouteSettings = { throttlingRateLimit: 20, throttlingBurstLimit: 40 };
 
+    // --- Admin site ---
+    const adminSite = new AdminSite(this, 'AdminSite');
+
     // --- Alerts (only stages with alerts: prod) ---
     if (stage.alerts) {
       if (!props.alarmEmail) throw new Error(`The ${stage.name} stage emails alerts, so it needs an alarm email`);
@@ -299,6 +304,7 @@ export class ActivityStatsStack extends Stack {
     new CfnOutput(this, 'AppClientId', { value: appClient.userPoolClientId });
     new CfnOutput(this, 'SignInUrl', { value: domain.baseUrl() });
     new CfnOutput(this, 'Region', { value: this.region });
+    new CfnOutput(this, 'AdminSiteUrl', { value: adminSite.url });
   }
 
   /**

@@ -16,6 +16,7 @@ goes into the APK. The full data model and rules are in
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
 | API | API Gateway HTTP API | Every route needs a Cognito token; throttled to 20 requests/s |
 | Logic | 7 Lambda functions | Node 22 on ARM |
+| Admin site | Private S3 bucket behind CloudFront | Static pages from [`admin-site/public`](admin-site/public), for reviewing segments (a placeholder for now) |
 
 ## API
 
@@ -52,8 +53,15 @@ from API Gateway's own rate limit, and nothing is stored.
 - The bucket blocks public access, is encrypted and refuses plain HTTP; the app only reaches it
   through the API.
 - Each function's role allows only what it needs (stack tests check this).
-- In prod, the user pool, tables and bucket are kept if the stack is deleted, and the pool and
-  tables have deletion protection, so `cdk destroy` can't lose accounts or rides.
+- In prod, the user pool, tables and track bucket are kept if the stack is deleted, and the pool
+  and tables have deletion protection, so `cdk destroy` can't lose accounts or rides. The admin
+  site's bucket is deleted with the stack in every stage: its files come from git.
+- The admin site's bucket is reachable only through its CloudFront distribution (Origin Access
+  Control). Every page gets a strict Content-Security-Policy, HSTS, no framing and no referrer.
+  Its address is public by design: the pages will be protected by signing in (next slice; for
+  now it is an empty placeholder), not by a hidden URL. On the default `*.cloudfront.net`
+  address CloudFront can't refuse TLS older than 1.2 (that needs a custom domain); browsers
+  use TLS 1.3 anyway.
 - In prod, each function has an error alarm, the API has a 5xx alarm, and a $5 monthly budget
   covers the account. All of them email through the `ActivityStatsAlarms` SNS topic, once its
   confirmation link has been clicked. Staging has none of these (see below).
@@ -107,8 +115,11 @@ itself, and an org-wide monthly budget set up by hand. Prod's own budget covers 
 The deploy stops early if the stage is missing, its account id isn't set, or the profile is
 signed in to a different account than that stage's.
 
-The outputs are `ApiUrl`, `UserPoolId`, `AppClientId`, `SignInUrl` and `Region`; the app needs
-three of them (see the main [README](../README.md#building-from-source)). None is a secret.
+The outputs are `ApiUrl`, `UserPoolId`, `AppClientId`, `SignInUrl`, `Region` and
+`AdminSiteUrl`; the app needs three of them (see the main
+[README](../README.md#building-from-source)). None is a secret. Each deploy uploads the admin
+site's pages and clears CloudFront's cache; the first deploy with CloudFront takes a few minutes.
 
 Cost for personal use is close to nothing: everything bills per request, within the free tiers
-and Cognito's Lite plan.
+(CloudFront's too: 1 TB and 10 million requests a month) and Cognito's Lite plan. The admin site
+has no WAF or rate limit, so prod's $5 budget alert is the backstop if someone floods its address.
