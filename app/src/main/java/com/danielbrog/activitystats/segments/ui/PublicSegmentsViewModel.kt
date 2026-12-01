@@ -29,8 +29,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** What the submit screen offers for one of your segments. */
-enum class SubmitOption {
+/** What the Public segments screen offers for one of your segments. */
+enum class ReviewAction {
     /**
      * Private, rejected or taken down, and synced or waiting to sync: can be ticked and submitted.
      * One waiting to sync is usually already on the server (a rename waiting to go up); if it
@@ -48,19 +48,19 @@ enum class SubmitOption {
     None,
 }
 
-/** Plain Kotlin, unit-tested: what [segment] can do on the submit screen. */
-internal fun submitOptionOf(segment: SegmentEntity): SubmitOption = when (segment.status) {
-    SegmentStatus.SUBMITTED -> SubmitOption.Withdraw
-    SegmentStatus.PUBLIC -> SubmitOption.None
+/** Plain Kotlin, unit-tested: what [segment] can do on the Public segments screen. */
+internal fun reviewActionOf(segment: SegmentEntity): ReviewAction = when (segment.status) {
+    SegmentStatus.SUBMITTED -> ReviewAction.Withdraw
+    SegmentStatus.PUBLIC -> ReviewAction.None
     SegmentStatus.PRIVATE, SegmentStatus.REJECTED, SegmentStatus.UNPUBLISHED ->
         when (segment.syncState) {
-            SyncState.SYNCED, SyncState.PENDING -> SubmitOption.Submit
-            SyncState.LOCAL_ONLY, SyncState.FAILED -> SubmitOption.NotBackedUp
+            SyncState.SYNCED, SyncState.PENDING -> ReviewAction.Submit
+            SyncState.LOCAL_ONLY, SyncState.FAILED -> ReviewAction.NotBackedUp
         }
 }
 
-/** The segments the screen lists: [userId]'s own, not deleted. Plain Kotlin, unit-tested. */
-internal fun submitListOf(segments: List<SegmentEntity>, userId: String): List<SegmentEntity> =
+/** The segments [userId] owns, not deleted: the ones the screen lists. Plain Kotlin, unit-tested. */
+internal fun ownedSegmentsOf(segments: List<SegmentEntity>, userId: String): List<SegmentEntity> =
     segments.filter { it.userId == userId && it.deletedAt == null }
 
 /** What pressing the screen's one button sends: the ids to submit, then those to withdraw. */
@@ -76,41 +76,44 @@ internal data class ReviewPlan(val submit: List<String>, val withdraw: List<Stri
 internal fun reviewPlanOf(segments: List<SegmentEntity>, selected: Set<String>): ReviewPlan {
     val ticked = segments.filter { it.id in selected }
     return ReviewPlan(
-        submit = ticked.filter { submitOptionOf(it) == SubmitOption.Submit }.map { it.id },
-        withdraw = ticked.filter { submitOptionOf(it) == SubmitOption.Withdraw }.map { it.id },
+        submit = ticked.filter { reviewActionOf(it) == ReviewAction.Submit }.map { it.id },
+        withdraw = ticked.filter { reviewActionOf(it) == ReviewAction.Withdraw }.map { it.id },
     )
 }
 
 /** The screen's state: who is signed in, and their segments (null while loading). */
-sealed interface SubmitScreenState {
-    data object NotConfigured : SubmitScreenState
-    data object Loading : SubmitScreenState
-    data object SignedOut : SubmitScreenState
+sealed interface PublicSegmentsScreenState {
+    data object NotConfigured : PublicSegmentsScreenState
+    data object Loading : PublicSegmentsScreenState
+    data object SignedOut : PublicSegmentsScreenState
 
     /** [segments] are [userId]'s own. */
-    data class Ready(val userId: String, val segments: List<SegmentEntity>) : SubmitScreenState
+    data class Ready(val userId: String, val segments: List<SegmentEntity>) : PublicSegmentsScreenState
 }
 
 /**
- * The "Submit a segment" screen, opened from Settings: lists your segments, and its one button
+ * The "Public segments" screen, opened from Settings: lists your segments, and its one button
  * submits the ticked ones not yet sent and withdraws the ticked ones waiting for review. Each answer is saved on the phone at once, so its
  * row changes, and a sync is asked for, which also corrects it should a sync already running
  * have written an older status over it.
  */
-class SubmitSegmentsViewModel(application: Application) : AndroidViewModel(application) {
+class PublicSegmentsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as ActivityStatsApp
     private val auth = app.authRepository
     private val segments = app.segmentRepository
 
-    val state: StateFlow<SubmitScreenState> = combine(auth.state, segments.allSegments) { account, all ->
+    val state: StateFlow<PublicSegmentsScreenState> = combine(auth.state, segments.allSegments) { account, all ->
         when (account) {
-            AccountState.NotConfigured -> SubmitScreenState.NotConfigured
-            AccountState.Loading -> SubmitScreenState.Loading
-            AccountState.SignedOut -> SubmitScreenState.SignedOut
-            is AccountState.SignedIn -> SubmitScreenState.Ready(account.userId, submitListOf(all, account.userId))
+            AccountState.NotConfigured -> PublicSegmentsScreenState.NotConfigured
+            AccountState.Loading -> PublicSegmentsScreenState.Loading
+            AccountState.SignedOut -> PublicSegmentsScreenState.SignedOut
+            is AccountState.SignedIn -> PublicSegmentsScreenState.Ready(
+                account.userId,
+                ownedSegmentsOf(all, account.userId),
+            )
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), SubmitScreenState.Loading)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), PublicSegmentsScreenState.Loading)
 
     val unit: StateFlow<DistanceUnit> = DisplaySettingsRepository(application).settings
         .map { it.unit }
@@ -145,7 +148,7 @@ class SubmitSegmentsViewModel(application: Application) : AndroidViewModel(appli
      * ahead then (it counts as an edit), but not after sign-in or connection trouble.
      */
     fun applySelected() {
-        val listed = (state.value as? SubmitScreenState.Ready) ?: return
+        val listed = (state.value as? PublicSegmentsScreenState.Ready) ?: return
         val plan = reviewPlanOf(listed.segments, _selected.value)
         if (plan.isEmpty || _busy.value) return
         _busy.value = true
@@ -200,6 +203,6 @@ class SubmitSegmentsViewModel(application: Application) : AndroidViewModel(appli
     }
 
     private companion object {
-        const val TAG = "SubmitSegments"
+        const val TAG = "PublicSegments"
     }
 }

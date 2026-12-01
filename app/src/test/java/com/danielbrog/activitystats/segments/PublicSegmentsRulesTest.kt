@@ -3,12 +3,12 @@ package com.danielbrog.activitystats.segments
 import com.danielbrog.activitystats.data.SegmentEntity
 import com.danielbrog.activitystats.data.SegmentStatus
 import com.danielbrog.activitystats.data.SyncState
-import com.danielbrog.activitystats.segments.ui.SubmitOption
+import com.danielbrog.activitystats.segments.ui.ReviewAction
 import com.danielbrog.activitystats.segments.ui.buttonLabelOf
+import com.danielbrog.activitystats.segments.ui.ownedSegmentsOf
+import com.danielbrog.activitystats.segments.ui.reviewActionOf
 import com.danielbrog.activitystats.segments.ui.reviewMessage
 import com.danielbrog.activitystats.segments.ui.reviewPlanOf
-import com.danielbrog.activitystats.segments.ui.submitListOf
-import com.danielbrog.activitystats.segments.ui.submitOptionOf
 import com.danielbrog.activitystats.sync.CloudReview
 import com.danielbrog.activitystats.sync.ReviewResult
 import com.danielbrog.activitystats.sync.ReviewTally
@@ -17,8 +17,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Which segments the submit screen lists and offers, what its button does, and what it says afterwards. */
-class SubmitSegmentsRulesTest {
+/** Which segments the Public segments screen lists and offers, what its button does, and what it says afterwards. */
+class PublicSegmentsRulesTest {
 
     private fun segment(
         id: String = "s",
@@ -42,28 +42,28 @@ class SubmitSegmentsRulesTest {
     @Test
     fun aBackedUpSegmentThatIsntWaitingOrPublicCanBeSubmitted() {
         for (status in listOf(SegmentStatus.PRIVATE, SegmentStatus.REJECTED, SegmentStatus.UNPUBLISHED)) {
-            assertEquals("$status", SubmitOption.Submit, submitOptionOf(segment(status = status)))
+            assertEquals("$status", ReviewAction.Submit, reviewActionOf(segment(status = status)))
         }
     }
 
     @Test
     fun aSegmentWaitingToSyncCanBeSubmittedButOneNotGoingToTheServerCant() {
         // A rename waiting to go up: the server already has the segment.
-        assertEquals(SubmitOption.Submit, submitOptionOf(segment(syncState = SyncState.PENDING)))
+        assertEquals(ReviewAction.Submit, reviewActionOf(segment(syncState = SyncState.PENDING)))
         for (state in listOf(SyncState.LOCAL_ONLY, SyncState.FAILED)) {
-            assertEquals("$state", SubmitOption.NotBackedUp, submitOptionOf(segment(syncState = state)))
+            assertEquals("$state", ReviewAction.NotBackedUp, reviewActionOf(segment(syncState = state)))
         }
     }
 
     @Test
     fun aWaitingSegmentCanBeWithdrawnAndAPublicOneHasNothing() {
-        assertEquals(SubmitOption.Withdraw, submitOptionOf(segment(status = SegmentStatus.SUBMITTED)))
+        assertEquals(ReviewAction.Withdraw, reviewActionOf(segment(status = SegmentStatus.SUBMITTED)))
         // Even before it is backed up again after a rename: withdraw only needs the review.
         assertEquals(
-            SubmitOption.Withdraw,
-            submitOptionOf(segment(status = SegmentStatus.SUBMITTED, syncState = SyncState.PENDING)),
+            ReviewAction.Withdraw,
+            reviewActionOf(segment(status = SegmentStatus.SUBMITTED, syncState = SyncState.PENDING)),
         )
-        assertEquals(SubmitOption.None, submitOptionOf(segment(status = SegmentStatus.PUBLIC)))
+        assertEquals(ReviewAction.None, reviewActionOf(segment(status = SegmentStatus.PUBLIC)))
     }
 
     @Test
@@ -74,7 +74,7 @@ class SubmitSegmentsRulesTest {
             segment(id = "someone else's", userId = "other"),
             segment(id = "made signed out", userId = null),
         )
-        assertEquals(listOf("mine"), submitListOf(all, "me").map { it.id })
+        assertEquals(listOf("mine"), ownedSegmentsOf(all, "me").map { it.id })
     }
 
     @Test

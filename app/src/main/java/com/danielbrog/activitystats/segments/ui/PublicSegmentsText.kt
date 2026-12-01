@@ -2,7 +2,7 @@ package com.danielbrog.activitystats.segments.ui
 
 import com.danielbrog.activitystats.sync.ReviewTally
 
-// What the submit screen says after sending: kept here, with the screen, rather than in the sync layer.
+// What the Public segments screen says after sending: kept here, with the screen, rather than in the sync layer.
 
 /**
  * One message for a press of the button: how the submits in [submitted] and the withdraws in

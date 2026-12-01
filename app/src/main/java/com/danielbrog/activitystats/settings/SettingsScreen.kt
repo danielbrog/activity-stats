@@ -42,12 +42,12 @@ import com.danielbrog.activitystats.ui.theme.ActivityStatsTheme
 /**
  * App settings, opened from the gear on the Profile screen: units, speed or pace, and
  * auto-pause. The only place they are changed; the whole app follows them. At the bottom, out of
- * the way, [onOpenSubmitSegments] opens Submit a segment.
+ * the way, [onOpenPublicSegments] opens Public segments.
  */
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
-    onOpenSubmitSegments: () -> Unit,
+    onOpenPublicSegments: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(),
 ) {
@@ -58,7 +58,7 @@ fun SettingsScreen(
         onUnitChange = viewModel::setUnit,
         onSpeedDisplayChange = viewModel::setSpeedDisplay,
         onAutoPauseChange = viewModel::setAutoPause,
-        onOpenSubmitSegments = onOpenSubmitSegments,
+        onOpenPublicSegments = onOpenPublicSegments,
         modifier = modifier,
     )
 }
@@ -71,7 +71,7 @@ private fun SettingsContent(
     onUnitChange: (DistanceUnit) -> Unit,
     onSpeedDisplayChange: (SpeedDisplay) -> Unit,
     onAutoPauseChange: (Boolean) -> Unit,
-    onOpenSubmitSegments: () -> Unit,
+    onOpenPublicSegments: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
@@ -157,12 +157,12 @@ private fun SettingsContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClickLabel = "Open", role = Role.Button, onClick = onOpenSubmitSegments)
+                .clickable(onClickLabel = "Open", role = Role.Button, onClick = onOpenPublicSegments)
                 .padding(vertical = 12.dp),
         ) {
-            Text("Submit a segment", style = MaterialTheme.typography.titleMedium)
+            Text("Your segments", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Send one of your segments for review, so others can ride it too.",
+                "Submit them for review, and see which are waiting or public.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -206,7 +206,7 @@ private fun SettingsPreview() {
             onUnitChange = {},
             onSpeedDisplayChange = {},
             onAutoPauseChange = {},
-            onOpenSubmitSegments = {},
+            onOpenPublicSegments = {},
         )
     }
 }

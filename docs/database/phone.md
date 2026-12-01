@@ -132,7 +132,7 @@ it does rides. A segment is 100 m to 100 km long, the server's limits.
 Index: `deletedAt`.
 
 Its ends and its box are worked out from `path` when needed, not stored. The review fields
-(`status` to `verifiedSegmentId`) are a copy of what the server decided. Only Submit a segment
+(`status` to `verifiedSegmentId`) are a copy of what the server decided. Only Public segments
 (in Settings) changes them on the phone, by saving the review the server replies with; everything
 else comes down with the sync. Until admin review is built, a segment goes no further than `SUBMITTED`.
 

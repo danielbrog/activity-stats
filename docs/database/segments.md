@@ -163,7 +163,7 @@ Resubmitting after `UNPUBLISHED` makes a new verified segment if approved.
 
 **Built so far:** `PUT /segments/{id}`, `GET /segments`, and submit and withdraw (without the
 duplicate check yet; see [server.md](server.md)). The phone syncs personal segments and their
-review results, and Settings → Submit a segment submits and withdraws (saving the reply's review
+review results, and Settings → Public segments submits and withdraws (saving the reply's review
 at once, then asking for a sync). The rest come with the admin and catalogue slices.
 
 | Route | Who | Work |

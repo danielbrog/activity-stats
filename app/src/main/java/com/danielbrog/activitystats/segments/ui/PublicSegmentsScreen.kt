@@ -53,16 +53,16 @@ import com.danielbrog.activitystats.stats.Format
 import com.danielbrog.activitystats.ui.theme.ActivityStatsTheme
 
 /**
- * "Submit a segment", opened from Settings: your segments, to tick and send for review so they
+ * "Public segments", opened from Settings: your segments, to tick and send for review so they
  * can become public. Out of the way on purpose; nothing else in the app asks you to submit.
  * Needs an account ([onOpenAccount] when signed out).
  */
 @Composable
-fun SubmitSegmentsScreen(
+fun PublicSegmentsScreen(
     onBack: () -> Unit,
     onOpenAccount: () -> Unit,
     modifier: Modifier = Modifier,
-    viewModel: SubmitSegmentsViewModel = viewModel(),
+    viewModel: PublicSegmentsViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
@@ -78,7 +78,7 @@ fun SubmitSegmentsScreen(
         viewModel.messageShown()
     }
     Box(modifier.fillMaxSize()) {
-        SubmitSegmentsContent(
+        PublicSegmentsContent(
             state = state,
             selected = selected,
             busy = busy,
@@ -93,8 +93,8 @@ fun SubmitSegmentsScreen(
 }
 
 @Composable
-private fun SubmitSegmentsContent(
-    state: SubmitScreenState,
+private fun PublicSegmentsContent(
+    state: PublicSegmentsScreenState,
     selected: Set<String>,
     busy: Boolean,
     unit: DistanceUnit,
@@ -110,7 +110,7 @@ private fun SubmitSegmentsContent(
                 Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back")
             }
             Text(
-                "Submit a segment",
+                "Public segments",
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.semantics { heading() },
             )
@@ -125,27 +125,27 @@ private fun SubmitSegmentsContent(
         Spacer(Modifier.height(16.dp))
 
         when (state) {
-            SubmitScreenState.Loading -> Centered { CircularProgressIndicator() }
-            SubmitScreenState.NotConfigured -> Centered {
+            PublicSegmentsScreenState.Loading -> Centered { CircularProgressIndicator() }
+            PublicSegmentsScreenState.NotConfigured -> Centered {
                 Note("This build has no server, so segments can't be submitted.")
             }
-            SubmitScreenState.SignedOut -> Centered {
+            PublicSegmentsScreenState.SignedOut -> Centered {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Note("Submitting a segment needs an account, so the server has your segment.")
                     Spacer(Modifier.height(16.dp))
                     Button(onClick = onOpenAccount) { Text("Sign in") }
                 }
             }
-            is SubmitScreenState.Ready -> if (state.segments.isEmpty()) {
+            is PublicSegmentsScreenState.Ready -> if (state.segments.isEmpty()) {
                 Centered { Note("No segments yet. Open a ride and choose Create segment from its menu.") }
             } else {
                 // Three lists, each only when it has segments: what can still go, what waits, what's public.
                 val sections = listOf(
                     "To submit" to state.segments.filter {
-                        submitOptionOf(it).let { o -> o == SubmitOption.Submit || o == SubmitOption.NotBackedUp }
+                        reviewActionOf(it).let { o -> o == ReviewAction.Submit || o == ReviewAction.NotBackedUp }
                     },
-                    "Waiting for review" to state.segments.filter { submitOptionOf(it) == SubmitOption.Withdraw },
-                    "Approved" to state.segments.filter { submitOptionOf(it) == SubmitOption.None },
+                    "Waiting for review" to state.segments.filter { reviewActionOf(it) == ReviewAction.Withdraw },
+                    "Approved" to state.segments.filter { reviewActionOf(it) == ReviewAction.None },
                 ).filter { (_, list) -> list.isNotEmpty() }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
@@ -234,8 +234,8 @@ private fun SegmentRow(
     unit: DistanceUnit,
     onToggle: () -> Unit,
 ) {
-    val option = submitOptionOf(segment)
-    val canTick = option == SubmitOption.Submit || option == SubmitOption.Withdraw
+    val option = reviewActionOf(segment)
+    val canTick = option == ReviewAction.Submit || option == ReviewAction.Withdraw
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -279,8 +279,8 @@ private fun SegmentRow(
 /** The same width on every row, box or not, so the names line up. */
 private val TICK_SLOT = 48.dp
 
-private fun statusText(segment: SegmentEntity, option: SubmitOption): String = when {
-    option == SubmitOption.NotBackedUp -> "Not backed up yet"
+private fun statusText(segment: SegmentEntity, option: ReviewAction): String = when {
+    option == ReviewAction.NotBackedUp -> "Not backed up yet"
     else -> when (segment.status) {
         SegmentStatus.PRIVATE -> "Private"
         SegmentStatus.SUBMITTED -> "Waiting for review"
@@ -307,7 +307,7 @@ private fun Note(text: String) {
 
 @Preview(showBackground = true, heightDp = 640)
 @Composable
-private fun SubmitSegmentsPreview() {
+private fun PublicSegmentsPreview() {
     fun segment(
         id: String,
         name: String,
@@ -327,8 +327,8 @@ private fun SubmitSegmentsPreview() {
         reviewNote = note,
     )
     ActivityStatsTheme {
-        SubmitSegmentsContent(
-            state = SubmitScreenState.Ready(
+        PublicSegmentsContent(
+            state = PublicSegmentsScreenState.Ready(
                 userId = "u",
                 segments = listOf(
                     segment("a", "Bayview climb", SegmentStatus.PRIVATE),
