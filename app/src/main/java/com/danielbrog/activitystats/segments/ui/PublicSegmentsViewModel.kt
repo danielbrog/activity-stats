@@ -63,6 +63,35 @@ internal fun reviewActionOf(segment: SegmentEntity): ReviewAction = when (segmen
 internal fun ownedSegmentsOf(segments: List<SegmentEntity>, userId: String): List<SegmentEntity> =
     segments.filter { it.userId == userId && it.deletedAt == null }
 
+/** The screen's lists, in the order shown. */
+enum class SegmentSection(val title: String) {
+    /** Never sent: private, or not backed up yet. */
+    ToSubmit("To submit"),
+
+    /** Sent and waiting for an admin. Ticking withdraws. */
+    Waiting("Waiting for review"),
+
+    /** Rejected or taken down, with the reason. Ticking submits again. */
+    NotApproved("Not approved"),
+
+    /** Public. Nothing to do yet. */
+    Approved("Approved"),
+}
+
+/** Which list [segment] goes in, by its review status. */
+internal fun sectionOf(segment: SegmentEntity): SegmentSection = when (segment.status) {
+    SegmentStatus.PRIVATE -> SegmentSection.ToSubmit
+    SegmentStatus.SUBMITTED -> SegmentSection.Waiting
+    SegmentStatus.REJECTED, SegmentStatus.UNPUBLISHED -> SegmentSection.NotApproved
+    SegmentStatus.PUBLIC -> SegmentSection.Approved
+}
+
+/** [segments] split into the screen's lists, in order, leaving out empty ones. Plain Kotlin, unit-tested. */
+internal fun sectionsOf(segments: List<SegmentEntity>): List<Pair<SegmentSection, List<SegmentEntity>>> {
+    val bySection = segments.groupBy(::sectionOf)
+    return SegmentSection.entries.mapNotNull { section -> bySection[section]?.let { section to it } }
+}
+
 /** What pressing the screen's one button sends: the ids to submit, then those to withdraw. */
 internal data class ReviewPlan(val submit: List<String>, val withdraw: List<String>) {
     val isEmpty: Boolean get() = submit.isEmpty() && withdraw.isEmpty()

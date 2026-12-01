@@ -139,23 +139,17 @@ private fun PublicSegmentsContent(
             is PublicSegmentsScreenState.Ready -> if (state.segments.isEmpty()) {
                 Centered { Note("No segments yet. Open a ride and choose Create segment from its menu.") }
             } else {
-                // Three lists, each only when it has segments: what can still go, what waits, what's public.
-                val sections = listOf(
-                    "To submit" to state.segments.filter {
-                        reviewActionOf(it).let { o -> o == ReviewAction.Submit || o == ReviewAction.NotBackedUp }
-                    },
-                    "Waiting for review" to state.segments.filter { reviewActionOf(it) == ReviewAction.Withdraw },
-                    "Approved" to state.segments.filter { reviewActionOf(it) == ReviewAction.None },
-                ).filter { (_, list) -> list.isNotEmpty() }
+                val sections = sectionsOf(state.segments)
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    sections.forEach { (title, list) ->
-                        item(key = title) {
+                    sections.forEach { (section, list) ->
+                        // A plain string key: Compose saves keys in a Bundle.
+                        item(key = section.name) {
                             Text(
-                                title,
+                                section.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(top = 12.dp, bottom = 4.dp).semantics { heading() },

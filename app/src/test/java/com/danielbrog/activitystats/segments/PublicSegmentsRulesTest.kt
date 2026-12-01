@@ -4,11 +4,13 @@ import com.danielbrog.activitystats.data.SegmentEntity
 import com.danielbrog.activitystats.data.SegmentStatus
 import com.danielbrog.activitystats.data.SyncState
 import com.danielbrog.activitystats.segments.ui.ReviewAction
+import com.danielbrog.activitystats.segments.ui.SegmentSection
 import com.danielbrog.activitystats.segments.ui.buttonLabelOf
 import com.danielbrog.activitystats.segments.ui.ownedSegmentsOf
 import com.danielbrog.activitystats.segments.ui.reviewActionOf
 import com.danielbrog.activitystats.segments.ui.reviewMessage
 import com.danielbrog.activitystats.segments.ui.reviewPlanOf
+import com.danielbrog.activitystats.segments.ui.sectionsOf
 import com.danielbrog.activitystats.sync.CloudReview
 import com.danielbrog.activitystats.sync.ReviewResult
 import com.danielbrog.activitystats.sync.ReviewTally
@@ -75,6 +77,26 @@ class PublicSegmentsRulesTest {
             segment(id = "made signed out", userId = null),
         )
         assertEquals(listOf("mine"), ownedSegmentsOf(all, "me").map { it.id })
+    }
+
+    @Test
+    fun segmentsAreListedByStatusInOrderLeavingOutEmptyLists() {
+        val all = listOf(
+            segment(id = "public", status = SegmentStatus.PUBLIC),
+            segment(id = "rejected", status = SegmentStatus.REJECTED),
+            segment(id = "private"),
+            segment(id = "taken down", status = SegmentStatus.UNPUBLISHED),
+            segment(id = "local", syncState = SyncState.LOCAL_ONLY),
+        )
+        val sections = sectionsOf(all).map { (section, list) -> section to list.map { it.id } }
+        assertEquals(
+            listOf(
+                SegmentSection.ToSubmit to listOf("private", "local"),
+                SegmentSection.NotApproved to listOf("rejected", "taken down"),
+                SegmentSection.Approved to listOf("public"),
+            ),
+            sections,
+        )
     }
 
     @Test
