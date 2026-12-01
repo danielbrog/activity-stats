@@ -187,8 +187,8 @@ class PublicSegmentsViewModel(application: Application) : AndroidViewModel(appli
     fun applySelected() {
         val listed = (state.value as? PublicSegmentsScreenState.Ready) ?: return
         val plan = reviewPlanOf(listed.segments, _selected.value)
-        if (plan.isEmpty || _busy.value) return
-        _busy.value = true
+        // One batch at a time: claims busy only if it was free, in one atomic step.
+        if (plan.isEmpty || !_busy.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
             try {
                 val config = AuthConfig.current
