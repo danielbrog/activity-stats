@@ -16,7 +16,7 @@ goes into the APK. The full data model and rules are in
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
 | API | API Gateway HTTP API | Every route needs a Cognito token; throttled to 20 requests/s |
 | Logic | 7 Lambda functions | Node 22 on ARM |
-| Admin site | Private S3 bucket behind CloudFront | Static pages from [`admin-site/public`](admin-site/public), for reviewing segments (a placeholder for now) |
+| Admin site | Private S3 bucket behind CloudFront, its own Cognito client | Static pages from [`admin-site/public`](admin-site/public), for reviewing segments (a placeholder for now) |
 
 ## API
 
@@ -52,19 +52,40 @@ from API Gateway's own rate limit, and nothing is stored.
 - The user id comes only from the verified token (`sub`), never from the URL or body.
 - The bucket blocks public access, is encrypted and refuses plain HTTP; the app only reaches it
   through the API.
-- Each function's role allows only what it needs (stack tests check this).
+- Each function's role allows only what it needs (stack tests check this). The exception is
+  CDK's own deploy helper for the admin site, which may clear the cache of any CloudFront
+  distribution in the account (`cloudfront:CreateInvalidation` and `GetInvalidation` on `*`, CDK's choice; a stack
+  test fails on any other `*` grant).
 - In prod, the user pool, tables and track bucket are kept if the stack is deleted, and the pool
   and tables have deletion protection, so `cdk destroy` can't lose accounts or rides. The admin
   site's bucket is deleted with the stack in every stage: its files come from git.
 - The admin site's bucket is reachable only through its CloudFront distribution (Origin Access
   Control). Every page gets a strict Content-Security-Policy, HSTS, no framing and no referrer.
-  Its address is public by design: the pages will be protected by signing in (next slice; for
-  now it is an empty placeholder), not by a hidden URL. On the default `*.cloudfront.net`
-  address CloudFront can't refuse TLS older than 1.2 (that needs a custom domain); browsers
-  use TLS 1.3 anyway.
+  Its address is public by design: the pages are protected by signing in, not by a hidden URL.
+  The site has its own sign-in client (`AdminWeb`): code flow only, no password sign-in, and
+  codes only ever return to the site's exact HTTPS address (no localhost in any stage). Its
+  Content-Security-Policy lets pages fetch only from the site and the Cognito sign-in host.
+  On the default `*.cloudfront.net` address CloudFront can't refuse TLS older than 1.2 (that
+  needs a custom domain); browsers use TLS 1.3 anyway.
 - In prod, each function has an error alarm, the API has a 5xx alarm, and a $5 monthly budget
   covers the account. All of them email through the `ActivityStatsAlarms` SNS topic, once its
   confirmation link has been clicked. Staging has none of these (see below).
+
+## Admins
+
+Admins are ordinary accounts in the pool's `admins` group. To make yourself one in a stage,
+sign up in the app first, then:
+
+```bash
+aws cognito-idp admin-add-user-to-group \
+  --user-pool-id <UserPoolId> \
+  --username <your email> \
+  --group-name admins \
+  --profile activity-stats-staging
+```
+
+Taking someone out (`admin-remove-user-from-group`) only takes effect when their token expires,
+within an hour. To cut them off at once, also run `admin-user-global-sign-out`.
 
 ## Commands
 

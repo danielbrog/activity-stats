@@ -282,7 +282,14 @@ export class ActivityStatsStack extends Stack {
     apiStage.defaultRouteSettings = { throttlingRateLimit: 20, throttlingBurstLimit: 40 };
 
     // --- Admin site ---
-    const adminSite = new AdminSite(this, 'AdminSite');
+    // Admins are riders in this group, added by hand (see README). The API checks it from the
+    // admin routes on; the site only shows it.
+    new cognito.CfnUserPoolGroup(this, 'AdminsGroup', {
+      userPoolId: userPool.userPoolId,
+      groupName: 'admins',
+      description: 'Can review submitted segments on the admin site',
+    });
+    const adminSite = new AdminSite(this, 'AdminSite', { userPool, signInUrl: domain.baseUrl() });
 
     // --- Alerts (only stages with alerts: prod) ---
     if (stage.alerts) {

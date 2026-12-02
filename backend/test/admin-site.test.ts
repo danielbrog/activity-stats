@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
-import { ADMIN_SITE_CSP } from '../lib/admin-site';
+import { adminSiteCsp } from '../lib/admin-site';
 import { ActivityStatsStack } from '../lib/activity-stats-stack';
 import { STAGES } from '../lib/stage';
 
@@ -99,7 +99,8 @@ describe('AdminSite', () => {
     template.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
       ResponseHeadersPolicyConfig: Match.objectLike({
         SecurityHeadersConfig: {
-          ContentSecurityPolicy: { ContentSecurityPolicy: ADMIN_SITE_CSP, Override: true },
+          // The value is checked exactly in the next test.
+          ContentSecurityPolicy: { ContentSecurityPolicy: Match.anyValue(), Override: true },
           StrictTransportSecurity: { AccessControlMaxAgeSec: 63072000, IncludeSubdomains: true, Override: true },
           FrameOptions: { FrameOption: 'DENY', Override: true },
           ContentTypeOptions: { Override: true },
@@ -115,9 +116,78 @@ describe('AdminSite', () => {
         },
       }),
     });
-    expect(ADMIN_SITE_CSP).toContain("default-src 'none'");
-    expect(ADMIN_SITE_CSP).toContain("frame-ancestors 'none'");
-    expect(ADMIN_SITE_CSP).not.toContain('unsafe-inline');
+  });
+
+  test('the CSP lets the page fetch only from itself and the exact Cognito sign-in host', () => {
+    const csp = only('AWS::CloudFront::ResponseHeadersPolicy').resource.Properties.ResponseHeadersPolicyConfig
+      .SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy;
+    const [before, after] = adminSiteCsp('@HOST@').split('@HOST@');
+    expect(csp).toEqual({
+      'Fn::Join': ['', [`${before}https://`, { Ref: only('AWS::Cognito::UserPoolDomain').id }, `.auth.us-east-2.amazoncognito.com${after}`]],
+    });
+    expect(before).toMatch(/connect-src 'self' $/);
+    const text = adminSiteCsp('https://sign-in.example');
+    expect(text).toContain("default-src 'none'");
+    expect(text).toContain("frame-ancestors 'none'");
+    expect(text).not.toContain('unsafe-inline');
+    expect(text).not.toContain('*');
+  });
+
+  describe('sign-in client', () => {
+    const siteUrl = { 'Fn::Join': ['', ['https://', { 'Fn::GetAtt': [only('AWS::CloudFront::Distribution').id, 'DomainName'] }, '/']] };
+    const siteClient = () => {
+      const clients = Object.entries(template.findResources('AWS::Cognito::UserPoolClient')).filter(([id]) =>
+        id.startsWith('AdminSiteClient'),
+      );
+      expect(clients).toHaveLength(1);
+      return { id: clients[0][0], resource: clients[0][1] };
+    };
+    const client = () => siteClient().resource.Properties;
+
+    test('is public, code flow only, with no password or SRP sign-in', () => {
+      const c = client();
+      expect(c.GenerateSecret).toBe(false);
+      expect(c.AllowedOAuthFlows).toEqual(['code']);
+      expect(c.AllowedOAuthScopes).toEqual(['openid', 'email']);
+      expect(c.ExplicitAuthFlows).toEqual(['ALLOW_REFRESH_TOKEN_AUTH']);
+      expect(c.SupportedIdentityProviders).toEqual(['COGNITO']);
+      expect(c.PreventUserExistenceErrors).toBe('ENABLED');
+      expect(c.EnableTokenRevocation).toBe(true);
+      expect(c.UserPoolId).toEqual({ Ref: only('AWS::Cognito::UserPool').id });
+    });
+
+    test('returns only to the site itself, over HTTPS', () => {
+      const c = client();
+      expect(c.CallbackURLs).toEqual([siteUrl]);
+      expect(c.LogoutURLs).toEqual([siteUrl]);
+      expect(JSON.stringify(c)).not.toMatch(/localhost|127\.0\.0\.1|http:\/\//);
+    });
+
+    test('tokens are short-lived: 1 hour, refresh the shortest Cognito allows', () => {
+      const c = client();
+      expect(c.TokenValidityUnits).toEqual({ AccessToken: 'minutes', IdToken: 'minutes', RefreshToken: 'minutes' });
+      expect([c.AccessTokenValidity, c.IdTokenValidity, c.RefreshTokenValidity]).toEqual([60, 60, 60]);
+    });
+
+    test('the admins group exists on the rider pool', () => {
+      template.resourceCountIs('AWS::Cognito::UserPoolGroup', 1);
+      template.hasResourceProperties('AWS::Cognito::UserPoolGroup', {
+        GroupName: 'admins',
+        UserPoolId: { Ref: only('AWS::Cognito::UserPool').id },
+      });
+    });
+
+    test('config.json tells the page the client, sign-in host and return address', () => {
+      const markers = only('Custom::CDKBucketDeployment').resource.Properties.SourceMarkers;
+      expect(markers).toHaveLength(2);
+      expect(markers[0]).toEqual({});
+      const config = JSON.stringify(markers[1]);
+      expect(Object.keys(markers[1])).toHaveLength(3);
+      expect(config).toContain(JSON.stringify({ Ref: siteClient().id }));
+      expect(config).toContain(JSON.stringify({ Ref: only('AWS::Cognito::UserPoolDomain').id }));
+      expect(config).toContain('.auth.us-east-2.amazoncognito.com');
+      expect(config).toContain(JSON.stringify({ 'Fn::GetAtt': [only('AWS::CloudFront::Distribution').id, 'DomainName'] }));
+    });
   });
 
   test('one deployment uploads the pages, always revalidated, and clears the cache', () => {

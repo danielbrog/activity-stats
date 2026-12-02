@@ -1,6 +1,7 @@
 import * as path from 'path';
-import { Duration, RemovalPolicy } from 'aws-cdk-lib';
+import { Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
+import * as cognito from 'aws-cdk-lib/aws-cognito';
 import { S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
@@ -8,24 +9,34 @@ import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deplo
 import { Construct } from 'constructs';
 
 /**
- * What the admin site's pages may load: only its own files. Later slices add the exact Cognito
- * and API hosts to connect-src and the map tiles to img-src; never 'unsafe-inline' or data: scripts.
+ * What the admin site's pages may load: only its own files, and fetch only from itself and the
+ * Cognito sign-in host (`https://<prefix>.auth.<region>.amazoncognito.com`, for the token
+ * exchange). Later slices add the exact API host to connect-src and the map tiles to img-src;
+ * never 'unsafe-inline', data: scripts or wildcards.
  */
-export const ADMIN_SITE_CSP = [
-  "default-src 'none'",
-  "script-src 'self'",
-  "style-src 'self'",
-  "img-src 'self'",
-  "connect-src 'self'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join('; ');
+export const adminSiteCsp = (signInUrl: string): string =>
+  [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self'",
+    `connect-src 'self' ${signInUrl}`,
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+
+export interface AdminSiteProps {
+  /** The rider pool; admins are its users in the `admins` group. */
+  readonly userPool: cognito.IUserPool;
+  /** The hosted sign-in page's base URL, `https://<prefix>.auth.<region>.amazoncognito.com`. */
+  readonly signInUrl: string;
+}
 
 /**
  * The admin-only website (plans: segment review): a private bucket of static files served by
- * CloudFront, with strict security headers. The address is public; the pages are protected by
- * signing in (from slice 2), not by being hard to find.
+ * CloudFront, with strict security headers, and its own Cognito sign-in client. The address is
+ * public; the pages are protected by signing in, not by being hard to find.
  *
  * The files come from git (admin-site/public), so the bucket is emptied and deleted with the
  * stack in every stage. Billed per request, within CloudFront's free tier.
@@ -33,10 +44,12 @@ export const ADMIN_SITE_CSP = [
 export class AdminSite extends Construct {
   /** `https://<id>.cloudfront.net`, with no trailing slash. */
   readonly url: string;
-  /** The CloudFront domain, for the sign-in callback and CORS in later slices. */
+  /** The CloudFront domain, for CORS in a later slice. */
   readonly domainName: string;
+  /** The `AdminWeb` sign-in client, for the API authorizer and admin check in a later slice. */
+  readonly clientId: string;
 
-  constructor(scope: Construct, id: string) {
+  constructor(scope: Construct, id: string, props: AdminSiteProps) {
     super(scope, id);
 
     const bucket = new s3.Bucket(this, 'Files', {
@@ -51,7 +64,7 @@ export class AdminSite extends Construct {
     const headers = new cloudfront.ResponseHeadersPolicy(this, 'Headers', {
       comment: 'Admin site: strict CSP, HSTS, no framing, no referrer',
       securityHeadersBehavior: {
-        contentSecurityPolicy: { contentSecurityPolicy: ADMIN_SITE_CSP, override: true },
+        contentSecurityPolicy: { contentSecurityPolicy: adminSiteCsp(props.signInUrl), override: true },
         strictTransportSecurity: { accessControlMaxAge: Duration.days(730), includeSubdomains: true, override: true },
         frameOptions: { frameOption: cloudfront.HeadersFrameOption.DENY, override: true },
         contentTypeOptions: { override: true },
@@ -92,12 +105,44 @@ export class AdminSite extends Construct {
       httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
     });
 
+    const url = `https://${distribution.distributionDomainName}`;
+    // The site's own sign-in client: a public client (a web page can't keep a secret) using the
+    // code flow on the hosted sign-in page. Cognito doesn't require PKCE; the page always sends
+    // it, but the real defence is that codes only ever return to this exact HTTPS address.
+    // No password or SRP flows, and the refresh token is the shortest Cognito allows (the page
+    // throws it away). Not on the API's authorizer yet: that comes with the admin routes.
+    const client = new cognito.UserPoolClient(this, 'Client', {
+      userPool: props.userPool,
+      generateSecret: false,
+      authFlows: { user: false, userPassword: false, userSrp: false, custom: false, adminUserPassword: false },
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL],
+        callbackUrls: [`${url}/`],
+        logoutUrls: [`${url}/`],
+      },
+      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
+      preventUserExistenceErrors: true,
+      enableTokenRevocation: true,
+      accessTokenValidity: Duration.hours(1),
+      idTokenValidity: Duration.hours(1),
+      refreshTokenValidity: Duration.minutes(60),
+    });
+
     // The only deployment into this bucket: with prune, a second one would delete these files.
-    // Later slices add their files (and config.json) to `sources`. no-cache makes browsers
+    // config.json tells the page where to sign in (none of it is secret). no-cache makes browsers
     // check for a new copy on every load. CloudFront still keeps each file for the cache
     // policy's 1-second minimum; the invalidation makes a deploy show at once regardless.
     new BucketDeployment(this, 'Deploy', {
-      sources: [Source.asset(path.join(__dirname, '..', 'admin-site', 'public'))],
+      sources: [
+        Source.asset(path.join(__dirname, '..', 'admin-site', 'public')),
+        Source.jsonData('config.json', {
+          region: Stack.of(this).region,
+          clientId: client.userPoolClientId,
+          signInUrl: props.signInUrl,
+          redirectUri: `${url}/`,
+        }),
+      ],
       destinationBucket: bucket,
       prune: true,
       cacheControl: [CacheControl.noCache()],
@@ -110,6 +155,7 @@ export class AdminSite extends Construct {
     });
 
     this.domainName = distribution.distributionDomainName;
-    this.url = `https://${distribution.distributionDomainName}`;
+    this.url = url;
+    this.clientId = client.userPoolClientId;
   }
 }
