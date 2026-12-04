@@ -14,18 +14,18 @@ const template = Template.fromStack(
   }),
 );
 
-const only = (type: string, idPrefix = '') => {
+const findSingleResource = (type: string, idPrefix = '') => {
   const found = Object.entries(template.findResources(type)).filter(([id]) => id.startsWith(idPrefix));
   expect(found).toHaveLength(1);
   return { id: found[0][0], resource: found[0][1] };
 };
 // The admin pool and its sign-in domain (the rider pool has its own of each).
-const adminPool = () => only('AWS::Cognito::UserPool', 'AdminUsers');
-const adminDomain = () => only('AWS::Cognito::UserPoolDomain', 'AdminUsersSignInDomain');
+const adminPool = () => findSingleResource('AWS::Cognito::UserPool', 'AdminUsers');
+const adminDomain = () => findSingleResource('AWS::Cognito::UserPoolDomain', 'AdminUsersSignInDomain');
 
 describe('AdminSite', () => {
   test('the bucket is private and readable only by its own distribution, over HTTPS', () => {
-    const distribution = only('AWS::CloudFront::Distribution');
+    const distribution = findSingleResource('AWS::CloudFront::Distribution');
     template.resourceCountIs('AWS::CloudFront::OriginAccessControl', 1);
     const bucketPolicy = Object.values(template.findResources('AWS::S3::BucketPolicy')).find((p) =>
       JSON.stringify(p).includes('cloudfront.amazonaws.com'),
@@ -63,8 +63,8 @@ describe('AdminSite', () => {
   });
 
   test('the origin reads through Origin Access Control, not the legacy identity', () => {
-    const oac = only('AWS::CloudFront::OriginAccessControl');
-    const origins = only('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig.Origins;
+    const oac = findSingleResource('AWS::CloudFront::OriginAccessControl');
+    const origins = findSingleResource('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig.Origins;
     expect(origins).toHaveLength(1);
     expect(origins[0].OriginAccessControlId).toEqual({ 'Fn::GetAtt': [oac.id, 'Id'] });
     expect(origins[0].S3OriginConfig.OriginAccessIdentity).toBe('');
@@ -79,7 +79,7 @@ describe('AdminSite', () => {
   });
 
   test('the distribution is the cheapest kind, HTTPS only, without WAF, and hides S3 errors', () => {
-    const config = only('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig;
+    const config = findSingleResource('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig;
     expect(config.PriceClass).toBe('PriceClass_100');
     // Cost guards: WAF bills per hour and per rule, and access logs fill a bucket.
     expect(config.WebACLId).toBeUndefined();
@@ -87,7 +87,9 @@ describe('AdminSite', () => {
     expect(config.DefaultRootObject).toBe('index.html');
     expect(config.DefaultCacheBehavior.ViewerProtocolPolicy).toBe('redirect-to-https');
     expect(config.DefaultCacheBehavior.AllowedMethods).toEqual(['GET', 'HEAD']);
-    expect(config.DefaultCacheBehavior.ResponseHeadersPolicyId).toEqual({ Ref: only('AWS::CloudFront::ResponseHeadersPolicy').id });
+    expect(config.DefaultCacheBehavior.ResponseHeadersPolicyId).toEqual({
+      Ref: findSingleResource('AWS::CloudFront::ResponseHeadersPolicy').id,
+    });
     for (const status of [403, 404]) {
       expect(config.CustomErrorResponses).toContainEqual({
         ErrorCode: status,
@@ -122,7 +124,7 @@ describe('AdminSite', () => {
   });
 
   test('the CSP lets the page fetch only from itself and the exact Cognito sign-in host', () => {
-    const csp = only('AWS::CloudFront::ResponseHeadersPolicy').resource.Properties.ResponseHeadersPolicyConfig
+    const csp = findSingleResource('AWS::CloudFront::ResponseHeadersPolicy').resource.Properties.ResponseHeadersPolicyConfig
       .SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy;
     const [before, after] = adminSiteCsp('@HOST@').split('@HOST@');
     expect(csp).toEqual({
@@ -171,7 +173,8 @@ describe('AdminSite', () => {
   });
 
   describe('sign-in client', () => {
-    const siteUrl = { 'Fn::Join': ['', ['https://', { 'Fn::GetAtt': [only('AWS::CloudFront::Distribution').id, 'DomainName'] }, '/']] };
+    const distributionDomain = { 'Fn::GetAtt': [findSingleResource('AWS::CloudFront::Distribution').id, 'DomainName'] };
+    const siteUrl = { 'Fn::Join': ['', ['https://', distributionDomain, '/']] };
     const siteClient = () => {
       const clients = Object.entries(template.findResources('AWS::Cognito::UserPoolClient')).filter(([id]) =>
         id.startsWith('AdminSiteClient'),
@@ -215,7 +218,7 @@ describe('AdminSite', () => {
     });
 
     test('config.json tells the page the client, sign-in host and return address', () => {
-      const markers = only('Custom::CDKBucketDeployment').resource.Properties.SourceMarkers;
+      const markers = findSingleResource('Custom::CDKBucketDeployment').resource.Properties.SourceMarkers;
       expect(markers).toHaveLength(2);
       expect(markers[0]).toEqual({});
       const config = JSON.stringify(markers[1]);
@@ -223,18 +226,18 @@ describe('AdminSite', () => {
       expect(config).toContain(JSON.stringify({ Ref: siteClient().id }));
       expect(config).toContain(JSON.stringify({ Ref: adminDomain().id }));
       expect(config).toContain('.auth.us-east-2.amazoncognito.com');
-      expect(config).toContain(JSON.stringify({ 'Fn::GetAtt': [only('AWS::CloudFront::Distribution').id, 'DomainName'] }));
+      expect(config).toContain(JSON.stringify(distributionDomain));
     });
   });
 
   test('one deployment uploads the pages, always revalidated, and clears the cache', () => {
-    const deploy = only('Custom::CDKBucketDeployment').resource.Properties;
+    const deploy = findSingleResource('Custom::CDKBucketDeployment').resource.Properties;
     expect(deploy.Prune).toBe(true);
     expect(deploy.SystemMetadata).toEqual({ 'cache-control': 'no-cache' });
     expect(deploy.DistributionPaths).toEqual(['/*']);
     const url = JSON.stringify(template.findOutputs('AdminSiteUrl').AdminSiteUrl.Value);
     expect(url).toContain('https://');
-    expect(url).toContain(only('AWS::CloudFront::Distribution').id);
+    expect(url).toContain(findSingleResource('AWS::CloudFront::Distribution').id);
     expect(url).toContain('DomainName');
   });
 
