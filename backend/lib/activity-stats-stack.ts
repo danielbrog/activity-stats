@@ -40,7 +40,8 @@ export interface ActivityStatsStackProps extends StackProps {
 
 /**
  * The whole Activity Stats backend:
- * - Cognito: accounts, with email and password on Cognito's hosted sign-in page.
+ * - Cognito: rider accounts, with email and password on Cognito's hosted sign-in page, and a
+ *   separate pool of admin accounts (no sign-up, TOTP required) for the admin site.
  * - DynamoDB: one item per ride summary, keyed on userId and activityId.
  * - S3: one private, gzipped track file per ride, reached only through short-lived links.
  * - An HTTP API whose every route needs a valid Cognito token, in front of the Lambdas.
@@ -281,8 +282,38 @@ export class ActivityStatsStack extends Stack {
     const apiStage = api.defaultStage!.node.defaultChild as apigw.CfnStage;
     apiStage.defaultRouteSettings = { throttlingRateLimit: 20, throttlingBurstLimit: 40 };
 
+    // --- Admin accounts ---
+    // A pool of its own, so a rider account can never sign in on the admin site: every account
+    // in it is an admin, created by hand (see README). No sign-up, and a TOTP code on every
+    // sign-in (only TOTP: SMS costs money). Never rename it or move it into another construct:
+    // either changes its logical id and makes a new, empty pool.
+    const adminPool = new cognito.UserPool(this, 'AdminUsers', {
+      userPoolName: 'activity-stats-admins',
+      selfSignUpEnabled: false,
+      signInAliases: { email: true },
+      standardAttributes: { email: { required: true, mutable: true } },
+      mfa: cognito.Mfa.REQUIRED,
+      mfaSecondFactor: { sms: false, otp: true },
+      passwordPolicy: {
+        minLength: 12,
+        requireLowercase: true,
+        requireUppercase: true,
+        requireDigits: true,
+        requireSymbols: true,
+        // The invite's temporary password: sign in soon after creating the account.
+        tempPasswordValidity: Duration.days(1),
+      },
+      accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      featurePlan: cognito.FeaturePlan.LITE,
+      deletionProtection: keep,
+      removalPolicy,
+    });
+    const adminDomain = adminPool.addDomain('SignInDomain', {
+      cognitoDomain: { domainPrefix: stage.adminSignInDomainPrefix },
+    });
+
     // --- Admin site ---
-    const adminSite = new AdminSite(this, 'AdminSite');
+    const adminSite = new AdminSite(this, 'AdminSite', { userPool: adminPool, signInUrl: adminDomain.baseUrl() });
 
     // --- Alerts (only stages with alerts: prod) ---
     if (stage.alerts) {
@@ -305,6 +336,7 @@ export class ActivityStatsStack extends Stack {
     new CfnOutput(this, 'SignInUrl', { value: domain.baseUrl() });
     new CfnOutput(this, 'Region', { value: this.region });
     new CfnOutput(this, 'AdminSiteUrl', { value: adminSite.url });
+    new CfnOutput(this, 'AdminUserPoolId', { value: adminPool.userPoolId });
   }
 
   /**

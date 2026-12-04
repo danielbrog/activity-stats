@@ -98,24 +98,37 @@ describe('ActivityStatsStack (prod)', () => {
     });
     template.hasResource('AWS::Cognito::UserPool', {
       DeletionPolicy: 'Retain',
-      Properties: Match.objectLike({ UsernameAttributes: ['email'], DeletionProtection: 'ACTIVE' }),
+      Properties: Match.objectLike({
+        UserPoolName: 'activity-stats-users',
+        UsernameAttributes: ['email'],
+        DeletionProtection: 'ACTIVE',
+      }),
     });
   });
 
-  test('there is one user pool, with one app client and one sign-in domain', () => {
-    template.resourceCountIs('AWS::Cognito::UserPool', 1);
-    template.resourceCountIs('AWS::Cognito::UserPoolClient', 1);
-    template.resourceCountIs('AWS::Cognito::UserPoolDomain', 1);
+  test('riders and admins have a pool each, with one client and one sign-in domain each', () => {
+    template.resourceCountIs('AWS::Cognito::UserPool', 2);
+    template.resourceCountIs('AWS::Cognito::UserPoolClient', 2);
+    template.resourceCountIs('AWS::Cognito::UserPoolDomain', 2);
+    template.resourceCountIs('AWS::Cognito::UserPoolGroup', 0);
+    // The rider pool's only client is the app: no rider token is ever issued for the admin site.
+    const [riderPool] = Object.keys(template.findResources('AWS::Cognito::UserPool')).filter((id) => id.startsWith('UsersV2'));
+    const riderClients = Object.entries(template.findResources('AWS::Cognito::UserPoolClient')).filter(
+      ([, c]) => JSON.stringify(c.Properties.UserPoolId) === JSON.stringify({ Ref: riderPool }),
+    );
+    expect(riderClients.map(([id]) => id)).toEqual([expect.stringMatching(/^UsersV2AndroidApp/)]);
     template.hasResourceProperties('AWS::Cognito::UserPool', { UserPoolName: 'activity-stats-users' });
     // Riders see the sign-in address, so it names the app, not the AWS account.
     template.hasResourceProperties('AWS::Cognito::UserPoolDomain', { Domain: 'activity-stats-login' });
   });
 
   test('the pool and its client keep their logical ids, so a refactor cannot make a new, empty pool', () => {
-    expect(Object.keys(template.findResources('AWS::Cognito::UserPool'))).toEqual([
+    expect(Object.keys(template.findResources('AWS::Cognito::UserPool')).sort()).toEqual([
+      expect.stringMatching(/^AdminUsers[0-9A-F]{8}$/),
       expect.stringMatching(/^UsersV2[0-9A-F]{8}$/),
     ]);
-    expect(Object.keys(template.findResources('AWS::Cognito::UserPoolClient'))).toEqual([
+    expect(Object.keys(template.findResources('AWS::Cognito::UserPoolClient')).sort()).toEqual([
+      expect.stringMatching(/^AdminSiteClient[0-9A-F]{8}$/),
       expect.stringMatching(/^UsersV2AndroidApp[0-9A-F]{8}$/),
     ]);
   });
@@ -219,6 +232,18 @@ describe('ActivityStatsStack (prod)', () => {
     const dynamo = JSON.stringify(text).match(/dynamodb:[A-Za-z]+/g) ?? [];
     expect([...new Set(dynamo)]).toEqual(['dynamodb:UpdateItem']);
     expect(text).toContain('Usage');
+  });
+
+  test('the only grant on every resource is the site deploy helper clearing CloudFront caches', () => {
+    type Statement = { Action: string | string[]; Resource: unknown };
+    const wildcards = Object.entries(template.findResources('AWS::IAM::Policy')).flatMap(([id, p]) =>
+      (p.Properties.PolicyDocument.Statement as Statement[])
+        .filter((st) => JSON.stringify(st.Resource).includes('"*"'))
+        .map((st) => ({ id, actions: ([] as string[]).concat(st.Action).sort() })),
+    );
+    expect(wildcards).toEqual([
+      { id: expect.stringMatching(/^CustomCDKBucketDeployment/), actions: ['cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation'] },
+    ]);
   });
 
   test('the Usage table counts rides per account and week and cleans itself up', () => {
@@ -375,7 +400,7 @@ describe('ActivityStatsStack (staging)', () => {
   );
 
   test('signs in on its own domain and returns to the staging app', () => {
-    staging.resourceCountIs('AWS::Cognito::UserPoolDomain', 1);
+    staging.resourceCountIs('AWS::Cognito::UserPoolDomain', 2);
     staging.hasResourceProperties('AWS::Cognito::UserPoolDomain', { Domain: 'activity-stats-login-staging' });
     staging.hasResourceProperties('AWS::Cognito::UserPoolClient', {
       CallbackURLs: ['com.danielbrog.activitystats.staging://auth/callback'],
@@ -383,8 +408,25 @@ describe('ActivityStatsStack (staging)', () => {
     });
   });
 
-  test('keeps the same pool logical id as prod, so the stacks stay alike', () => {
-    expect(Object.keys(staging.findResources('AWS::Cognito::UserPool'))).toEqual([
+  test('the admin site signs in on the staging admin domain', () => {
+    staging.resourceCountIs('AWS::Cognito::UserPoolClient', 2);
+    staging.hasResourceProperties('AWS::Cognito::UserPoolDomain', { Domain: 'activity-stats-admin-staging' });
+    const domainRef = {
+      Ref: Object.keys(staging.findResources('AWS::Cognito::UserPoolDomain')).find((id) => id.startsWith('AdminUsers')),
+    };
+    const csp = JSON.stringify(Object.values(staging.findResources('AWS::CloudFront::ResponseHeadersPolicy'))[0]);
+    const config = JSON.stringify(Object.values(staging.findResources('Custom::CDKBucketDeployment'))[0].Properties.SourceMarkers);
+    for (const text of [csp, config]) {
+      expect(text).toContain(JSON.stringify(domainRef));
+      expect(text).toContain('.auth.us-east-2.amazoncognito.com');
+    }
+    const client = Object.entries(staging.findResources('AWS::Cognito::UserPoolClient')).find(([id]) => id.startsWith('AdminSiteClient'))!;
+    expect(JSON.stringify(client[1])).not.toMatch(/localhost|127\.0\.0\.1|http:\/\//);
+  });
+
+  test('keeps the same pool logical ids as prod, so the stacks stay alike', () => {
+    expect(Object.keys(staging.findResources('AWS::Cognito::UserPool')).sort()).toEqual([
+      expect.stringMatching(/^AdminUsers[0-9A-F]{8}$/),
       expect.stringMatching(/^UsersV2[0-9A-F]{8}$/),
     ]);
   });
@@ -397,9 +439,12 @@ describe('ActivityStatsStack (staging)', () => {
   });
 
   test('everything is deleted with the stack: no protection, no backups, nothing kept', () => {
-    const pool = Object.values(staging.findResources('AWS::Cognito::UserPool'))[0];
-    expect(pool.DeletionPolicy).toBe('Delete');
-    expect(pool.Properties.DeletionProtection).toBe('INACTIVE');
+    const pools = Object.values(staging.findResources('AWS::Cognito::UserPool'));
+    expect(pools).toHaveLength(2);
+    for (const pool of pools) {
+      expect(pool.DeletionPolicy).toBe('Delete');
+      expect(pool.Properties.DeletionProtection).toBe('INACTIVE');
+    }
     const tables = Object.values(staging.findResources('AWS::DynamoDB::Table'));
     expect(tables).toHaveLength(5);
     for (const t of tables) {

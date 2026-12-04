@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
-import { ADMIN_SITE_CSP } from '../lib/admin-site';
+import { adminSiteCsp } from '../lib/admin-site';
 import { ActivityStatsStack } from '../lib/activity-stats-stack';
 import { STAGES } from '../lib/stage';
 
@@ -14,15 +14,18 @@ const template = Template.fromStack(
   }),
 );
 
-const only = (type: string) => {
-  const found = Object.entries(template.findResources(type));
+const findSingleResource = (type: string, idPrefix = '') => {
+  const found = Object.entries(template.findResources(type)).filter(([id]) => id.startsWith(idPrefix));
   expect(found).toHaveLength(1);
   return { id: found[0][0], resource: found[0][1] };
 };
+// The admin pool and its sign-in domain (the rider pool has its own of each).
+const adminPool = () => findSingleResource('AWS::Cognito::UserPool', 'AdminUsers');
+const adminDomain = () => findSingleResource('AWS::Cognito::UserPoolDomain', 'AdminUsersSignInDomain');
 
 describe('AdminSite', () => {
   test('the bucket is private and readable only by its own distribution, over HTTPS', () => {
-    const distribution = only('AWS::CloudFront::Distribution');
+    const distribution = findSingleResource('AWS::CloudFront::Distribution');
     template.resourceCountIs('AWS::CloudFront::OriginAccessControl', 1);
     const bucketPolicy = Object.values(template.findResources('AWS::S3::BucketPolicy')).find((p) =>
       JSON.stringify(p).includes('cloudfront.amazonaws.com'),
@@ -60,8 +63,8 @@ describe('AdminSite', () => {
   });
 
   test('the origin reads through Origin Access Control, not the legacy identity', () => {
-    const oac = only('AWS::CloudFront::OriginAccessControl');
-    const origins = only('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig.Origins;
+    const oac = findSingleResource('AWS::CloudFront::OriginAccessControl');
+    const origins = findSingleResource('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig.Origins;
     expect(origins).toHaveLength(1);
     expect(origins[0].OriginAccessControlId).toEqual({ 'Fn::GetAtt': [oac.id, 'Id'] });
     expect(origins[0].S3OriginConfig.OriginAccessIdentity).toBe('');
@@ -76,7 +79,7 @@ describe('AdminSite', () => {
   });
 
   test('the distribution is the cheapest kind, HTTPS only, without WAF, and hides S3 errors', () => {
-    const config = only('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig;
+    const config = findSingleResource('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig;
     expect(config.PriceClass).toBe('PriceClass_100');
     // Cost guards: WAF bills per hour and per rule, and access logs fill a bucket.
     expect(config.WebACLId).toBeUndefined();
@@ -84,7 +87,9 @@ describe('AdminSite', () => {
     expect(config.DefaultRootObject).toBe('index.html');
     expect(config.DefaultCacheBehavior.ViewerProtocolPolicy).toBe('redirect-to-https');
     expect(config.DefaultCacheBehavior.AllowedMethods).toEqual(['GET', 'HEAD']);
-    expect(config.DefaultCacheBehavior.ResponseHeadersPolicyId).toEqual({ Ref: only('AWS::CloudFront::ResponseHeadersPolicy').id });
+    expect(config.DefaultCacheBehavior.ResponseHeadersPolicyId).toEqual({
+      Ref: findSingleResource('AWS::CloudFront::ResponseHeadersPolicy').id,
+    });
     for (const status of [403, 404]) {
       expect(config.CustomErrorResponses).toContainEqual({
         ErrorCode: status,
@@ -99,7 +104,8 @@ describe('AdminSite', () => {
     template.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
       ResponseHeadersPolicyConfig: Match.objectLike({
         SecurityHeadersConfig: {
-          ContentSecurityPolicy: { ContentSecurityPolicy: ADMIN_SITE_CSP, Override: true },
+          // The value is checked exactly in the next test.
+          ContentSecurityPolicy: { ContentSecurityPolicy: Match.anyValue(), Override: true },
           StrictTransportSecurity: { AccessControlMaxAgeSec: 63072000, IncludeSubdomains: true, Override: true },
           FrameOptions: { FrameOption: 'DENY', Override: true },
           ContentTypeOptions: { Override: true },
@@ -115,19 +121,123 @@ describe('AdminSite', () => {
         },
       }),
     });
-    expect(ADMIN_SITE_CSP).toContain("default-src 'none'");
-    expect(ADMIN_SITE_CSP).toContain("frame-ancestors 'none'");
-    expect(ADMIN_SITE_CSP).not.toContain('unsafe-inline');
+  });
+
+  test('the CSP lets the page fetch only from itself and the exact Cognito sign-in host', () => {
+    const csp = findSingleResource('AWS::CloudFront::ResponseHeadersPolicy').resource.Properties.ResponseHeadersPolicyConfig
+      .SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy;
+    const [before, after] = adminSiteCsp('@HOST@').split('@HOST@');
+    expect(csp).toEqual({
+      'Fn::Join': ['', [`${before}https://`, { Ref: adminDomain().id }, `.auth.us-east-2.amazoncognito.com${after}`]],
+    });
+    expect(before).toMatch(/connect-src 'self' $/);
+    const text = adminSiteCsp('https://sign-in.example');
+    expect(text).toContain("default-src 'none'");
+    expect(text).toContain("frame-ancestors 'none'");
+    expect(text).not.toContain('unsafe-inline');
+    expect(text).not.toContain('*');
+  });
+
+  describe('admin pool', () => {
+    test('nobody can sign up: accounts are created by hand', () => {
+      const p = adminPool().resource.Properties;
+      expect(p.AdminCreateUserConfig.AllowAdminCreateUserOnly).toBe(true);
+      expect(p.UsernameAttributes).toEqual(['email']);
+      expect(p.UserPoolName).toBe('activity-stats-admins');
+    });
+
+    test('every sign-in needs a TOTP code, never SMS', () => {
+      const p = adminPool().resource.Properties;
+      expect(p.MfaConfiguration).toBe('ON');
+      expect(p.EnabledMfas).toEqual(['SOFTWARE_TOKEN_MFA']);
+      expect(p.SmsConfiguration).toBeUndefined();
+    });
+
+    test('passwords are long and the invite expires in a day', () => {
+      expect(adminPool().resource.Properties.Policies.PasswordPolicy).toEqual({
+        MinimumLength: 12,
+        RequireLowercase: true,
+        RequireUppercase: true,
+        RequireNumbers: true,
+        RequireSymbols: true,
+        TemporaryPasswordValidityDays: 1,
+      });
+    });
+
+    test('in prod it is protected and kept, like the rider pool', () => {
+      const pool = adminPool().resource;
+      expect(pool.DeletionPolicy).toBe('Retain');
+      expect(pool.Properties.DeletionProtection).toBe('ACTIVE');
+      expect(adminDomain().resource.Properties.Domain).toBe('activity-stats-admin');
+    });
+  });
+
+  describe('sign-in client', () => {
+    const distributionDomain = { 'Fn::GetAtt': [findSingleResource('AWS::CloudFront::Distribution').id, 'DomainName'] };
+    const siteUrl = { 'Fn::Join': ['', ['https://', distributionDomain, '/']] };
+    const siteClient = () => {
+      const clients = Object.entries(template.findResources('AWS::Cognito::UserPoolClient')).filter(([id]) =>
+        id.startsWith('AdminSiteClient'),
+      );
+      expect(clients).toHaveLength(1);
+      return { id: clients[0][0], resource: clients[0][1] };
+    };
+    const client = () => siteClient().resource.Properties;
+
+    test('is public, code flow only, with no password or SRP sign-in', () => {
+      const c = client();
+      expect(c.ClientName).toBe('AdminWeb');
+      expect(c.GenerateSecret).toBe(false);
+      expect(c.AllowedOAuthFlows).toEqual(['code']);
+      expect(c.AllowedOAuthScopes).toEqual(['openid', 'email']);
+      expect(c.ExplicitAuthFlows).toEqual(['ALLOW_REFRESH_TOKEN_AUTH']);
+      expect(c.SupportedIdentityProviders).toEqual(['COGNITO']);
+      expect(c.PreventUserExistenceErrors).toBe('ENABLED');
+      expect(c.EnableTokenRevocation).toBe(true);
+      expect(c.UserPoolId).toEqual({ Ref: adminPool().id });
+    });
+
+    test('returns only to the site itself, over HTTPS', () => {
+      const c = client();
+      expect(c.CallbackURLs).toEqual([siteUrl]);
+      expect(c.LogoutURLs).toEqual([siteUrl]);
+      expect(JSON.stringify(c)).not.toMatch(/localhost|127\.0\.0\.1|http:\/\//);
+    });
+
+    test('tokens are short-lived: 1 hour, refresh the shortest Cognito allows', () => {
+      const c = client();
+      expect(c.TokenValidityUnits).toEqual({ AccessToken: 'minutes', IdToken: 'minutes', RefreshToken: 'minutes' });
+      expect([c.AccessTokenValidity, c.IdTokenValidity, c.RefreshTokenValidity]).toEqual([60, 60, 60]);
+    });
+
+    test('is the only client on the admin pool', () => {
+      const onAdminPool = Object.values(template.findResources('AWS::Cognito::UserPoolClient')).filter(
+        (c) => JSON.stringify(c.Properties.UserPoolId) === JSON.stringify({ Ref: adminPool().id }),
+      );
+      expect(onAdminPool).toEqual([siteClient().resource]);
+    });
+
+    test('config.json tells the page the client, sign-in host and return address', () => {
+      const markers = findSingleResource('Custom::CDKBucketDeployment').resource.Properties.SourceMarkers;
+      expect(markers).toHaveLength(2);
+      expect(markers[0]).toEqual({});
+      const config = JSON.stringify(markers[1]);
+      expect(Object.keys(markers[1])).toHaveLength(3);
+      expect(config).toContain(JSON.stringify({ Ref: siteClient().id }));
+      expect(config).toContain(JSON.stringify({ Ref: adminDomain().id }));
+      expect(config).toContain('.auth.us-east-2.amazoncognito.com');
+      expect(config).toContain(JSON.stringify(distributionDomain));
+    });
   });
 
   test('one deployment uploads the pages, always revalidated, and clears the cache', () => {
-    const deploy = only('Custom::CDKBucketDeployment').resource.Properties;
+    const deploy = findSingleResource('Custom::CDKBucketDeployment').resource.Properties;
     expect(deploy.Prune).toBe(true);
     expect(deploy.SystemMetadata).toEqual({ 'cache-control': 'no-cache' });
     expect(deploy.DistributionPaths).toEqual(['/*']);
     const url = JSON.stringify(template.findOutputs('AdminSiteUrl').AdminSiteUrl.Value);
     expect(url).toContain('https://');
-    expect(url).toContain(only('AWS::CloudFront::Distribution').id);
+    expect(url).toContain(findSingleResource('AWS::CloudFront::Distribution').id);
     expect(url).toContain('DomainName');
   });
 

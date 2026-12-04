@@ -66,5 +66,7 @@ describe('STAGES', () => {
     expect(STAGES.prod.signInCallback).toBe('com.danielbrog.activitystats://auth/callback');
     expect(STAGES.staging.signInCallback).toBe('com.danielbrog.activitystats.staging://auth/callback');
     expect(STAGES.prod.signInDomainPrefix).not.toBe(STAGES.staging.signInDomainPrefix);
+    const prefixes = Object.values(STAGES).flatMap((s) => [s.signInDomainPrefix, s.adminSignInDomainPrefix]);
+    expect(new Set(prefixes).size).toBe(prefixes.length);
   });
 });
