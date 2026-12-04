@@ -185,7 +185,10 @@ starts are within 25 m, the ends within 25 m, and at least 90% of the submission
 within 25 m of its line. The first match is stored as `possibleDuplicateOf`; it is a hint for
 the admin, not a block.
 
-Admin routes check the token's `cognito:groups` for `admins` and refuse with 403 otherwise.
+Admin routes will use their own API authorizer, which accepts only tokens from the admin
+pool's `AdminWeb` client: a rider token fails its issuer check, so the gateway refuses it with
+401 before any Lambda runs. Admin accounts live in that separate pool, so an admin's user id is
+never a rider's and can't select a rider's rows by accident.
 
 ## Permissions (CDK)
 
@@ -204,7 +207,7 @@ No rider-facing Lambda can write a verified segment: AWS refuses the write.
 - Ids are UUIDs everywhere; a verified segment never reuses a personal segment's id.
 - Geohash: Kotlin on the phone, TypeScript on the server, checked against one shared list of
   test points and cells.
-- Admin: the Cognito group `admins`.
+- Admin: any account in the separate admin user pool (no sign-up, TOTP required).
 
 ## Left out on purpose
 

@@ -10,13 +10,14 @@ goes into the APK. The full data model and rules are in
 | Part | Service | Notes |
 |---|---|---|
 | Accounts | Cognito user pool | Email and password, on Cognito's hosted sign-in page |
+| Admin accounts | A second Cognito user pool | Only for the admin site: no sign-up, TOTP code on every sign-in |
 | Rides | DynamoDB `userId` + `activityId` | Index `bySyncedAt` for "changed since my last sync" |
 | Segments | DynamoDB `userId` + `sk` | Each rider's own; two more tables are reserved for verified public segments |
 | Usage counts | DynamoDB `userId` + `period` | For the limits below; rows delete themselves after two weeks |
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
 | API | API Gateway HTTP API | Every route needs a Cognito token; throttled to 20 requests/s |
 | Logic | 7 Lambda functions | Node 22 on ARM |
-| Admin site | Private S3 bucket behind CloudFront, its own Cognito client | Static pages from [`admin-site/public`](admin-site/public), for reviewing segments (a placeholder for now) |
+| Admin site | Private S3 bucket behind CloudFront | Static pages from [`admin-site/public`](admin-site/public), for reviewing segments (a placeholder for now) |
 
 ## API
 
@@ -54,17 +55,18 @@ from API Gateway's own rate limit, and nothing is stored.
   through the API.
 - Each function's role allows only what it needs (stack tests check this). The exception is
   CDK's own deploy helper for the admin site, which may clear the cache of any CloudFront
-  distribution in the account (`cloudfront:CreateInvalidation` and `GetInvalidation` on `*`, CDK's choice; a stack
-  test fails on any other `*` grant).
-- In prod, the user pool, tables and track bucket are kept if the stack is deleted, and the pool
+  distribution in the account (`cloudfront:CreateInvalidation` and `GetInvalidation` on `*`,
+  CDK's choice; a stack test fails on any other `*` grant).
+- In prod, the user pools, tables and track bucket are kept if the stack is deleted, and the pool
   and tables have deletion protection, so `cdk destroy` can't lose accounts or rides. The admin
   site's bucket is deleted with the stack in every stage: its files come from git.
 - The admin site's bucket is reachable only through its CloudFront distribution (Origin Access
   Control). Every page gets a strict Content-Security-Policy, HSTS, no framing and no referrer.
   Its address is public by design: the pages are protected by signing in, not by a hidden URL.
-  The site has its own sign-in client (`AdminWeb`): code flow only, no password sign-in, and
-  codes only ever return to the site's exact HTTPS address (no localhost in any stage). Its
-  Content-Security-Policy lets pages fetch only from the site and the Cognito sign-in host.
+  Admins sign in to a separate pool, so a rider account can't sign in there at all. Its
+  client (`AdminWeb`) uses the code flow only, no password sign-in, and codes only ever return
+  to the site's exact HTTPS address (no localhost in any stage). The site's
+  Content-Security-Policy lets pages fetch only from the site and the admin sign-in host.
   On the default `*.cloudfront.net` address CloudFront can't refuse TLS older than 1.2 (that
   needs a custom domain); browsers use TLS 1.3 anyway.
 - In prod, each function has an error alarm, the API has a 5xx alarm, and a $5 monthly budget
@@ -73,19 +75,29 @@ from API Gateway's own rate limit, and nothing is stored.
 
 ## Admins
 
-Admins are ordinary accounts in the pool's `admins` group. To make yourself one in a stage,
-sign up in the app first, then:
+Admins have their own user pool (`AdminUserPoolId` in the outputs), separate from riders:
+nobody can sign up, and every sign-in needs a code from an authenticator app (TOTP). To add an
+admin in a stage:
 
 ```bash
-aws cognito-idp admin-add-user-to-group \
-  --user-pool-id <UserPoolId> \
-  --username <your email> \
-  --group-name admins \
+aws cognito-idp admin-create-user \
+  --user-pool-id <AdminUserPoolId> \
+  --username <email> \
+  --user-attributes Name=email,Value=<email> Name=email_verified,Value=true \
   --profile activity-stats-staging
 ```
 
-Taking someone out (`admin-remove-user-from-group`) only takes effect when their token expires,
-within an hour. To cut them off at once, also run `admin-user-global-sign-out`.
+Cognito emails a temporary password that works for one day (it may land in spam). Sign in on
+the admin site soon after: the sign-in page asks for a new password, then shows a QR code for
+the authenticator app.
+
+- Removing an admin: `admin-disable-user` or `admin-delete-user`. Their current access token
+  still works until it expires, up to an hour.
+- Lost authenticator: delete the account and create it again (it gets a new user id).
+- Before the first deploy to each stage, check its admin sign-in prefix is free (prefixes are
+  unique per region across all of AWS):
+  `aws cognito-idp describe-user-pool-domain --domain <prefix> --region us-east-2 --profile <profile>`
+  should show an empty description. The prefixes are in the Stages table below.
 
 ## Commands
 
@@ -107,6 +119,7 @@ differences:
 |---|---|---|
 | Stack | `ActivityStats` | `ActivityStats-Staging` |
 | Sign-in page prefix | `activity-stats-login` | `activity-stats-login-staging` |
+| Admin sign-in prefix | `activity-stats-admin` | `activity-stats-admin-staging` |
 | Returns to the app | `com.danielbrog.activitystats://` | `com.danielbrog.activitystats.staging://` |
 | Data | Protected, backed up, kept on delete | Deleted with the stack, bucket emptied first |
 | Alarms and budget | Yes, emailed | None |
@@ -136,11 +149,12 @@ itself, and an org-wide monthly budget set up by hand. Prod's own budget covers 
 The deploy stops early if the stage is missing, its account id isn't set, or the profile is
 signed in to a different account than that stage's.
 
-The outputs are `ApiUrl`, `UserPoolId`, `AppClientId`, `SignInUrl`, `Region` and
-`AdminSiteUrl`; the app needs three of them (see the main
+The outputs are `ApiUrl`, `UserPoolId`, `AppClientId`, `SignInUrl`, `Region`, `AdminSiteUrl`
+and `AdminUserPoolId`; the app needs three of them (see the main
 [README](../README.md#building-from-source)). None is a secret. Each deploy uploads the admin
 site's pages and clears CloudFront's cache; the first deploy with CloudFront takes a few minutes.
 
 Cost for personal use is close to nothing: everything bills per request, within the free tiers
-(CloudFront's too: 1 TB and 10 million requests a month) and Cognito's Lite plan. The admin site
-has no WAF or rate limit, so prod's $5 budget alert is the backstop if someone floods its address.
+(CloudFront's too: 1 TB and 10 million requests a month) and Cognito's Lite plan (both pools;
+TOTP has no SMS charge). The admin site has no WAF or rate limit, so prod's $5 budget alert is
+the backstop if someone floods its address.

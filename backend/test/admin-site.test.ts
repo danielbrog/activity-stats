@@ -14,11 +14,14 @@ const template = Template.fromStack(
   }),
 );
 
-const only = (type: string) => {
-  const found = Object.entries(template.findResources(type));
+const only = (type: string, idPrefix = '') => {
+  const found = Object.entries(template.findResources(type)).filter(([id]) => id.startsWith(idPrefix));
   expect(found).toHaveLength(1);
   return { id: found[0][0], resource: found[0][1] };
 };
+// The admin pool and its sign-in domain (the rider pool has its own of each).
+const adminPool = () => only('AWS::Cognito::UserPool', 'AdminUsers');
+const adminDomain = () => only('AWS::Cognito::UserPoolDomain', 'AdminUsersSignInDomain');
 
 describe('AdminSite', () => {
   test('the bucket is private and readable only by its own distribution, over HTTPS', () => {
@@ -123,7 +126,7 @@ describe('AdminSite', () => {
       .SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy;
     const [before, after] = adminSiteCsp('@HOST@').split('@HOST@');
     expect(csp).toEqual({
-      'Fn::Join': ['', [`${before}https://`, { Ref: only('AWS::Cognito::UserPoolDomain').id }, `.auth.us-east-2.amazoncognito.com${after}`]],
+      'Fn::Join': ['', [`${before}https://`, { Ref: adminDomain().id }, `.auth.us-east-2.amazoncognito.com${after}`]],
     });
     expect(before).toMatch(/connect-src 'self' $/);
     const text = adminSiteCsp('https://sign-in.example');
@@ -131,6 +134,40 @@ describe('AdminSite', () => {
     expect(text).toContain("frame-ancestors 'none'");
     expect(text).not.toContain('unsafe-inline');
     expect(text).not.toContain('*');
+  });
+
+  describe('admin pool', () => {
+    test('nobody can sign up: accounts are created by hand', () => {
+      const p = adminPool().resource.Properties;
+      expect(p.AdminCreateUserConfig.AllowAdminCreateUserOnly).toBe(true);
+      expect(p.UsernameAttributes).toEqual(['email']);
+      expect(p.UserPoolName).toBe('activity-stats-admins');
+    });
+
+    test('every sign-in needs a TOTP code, never SMS', () => {
+      const p = adminPool().resource.Properties;
+      expect(p.MfaConfiguration).toBe('ON');
+      expect(p.EnabledMfas).toEqual(['SOFTWARE_TOKEN_MFA']);
+      expect(p.SmsConfiguration).toBeUndefined();
+    });
+
+    test('passwords are long and the invite expires in a day', () => {
+      expect(adminPool().resource.Properties.Policies.PasswordPolicy).toEqual({
+        MinimumLength: 12,
+        RequireLowercase: true,
+        RequireUppercase: true,
+        RequireNumbers: true,
+        RequireSymbols: true,
+        TemporaryPasswordValidityDays: 1,
+      });
+    });
+
+    test('in prod it is protected and kept, like the rider pool', () => {
+      const pool = adminPool().resource;
+      expect(pool.DeletionPolicy).toBe('Retain');
+      expect(pool.Properties.DeletionProtection).toBe('ACTIVE');
+      expect(adminDomain().resource.Properties.Domain).toBe('activity-stats-admin');
+    });
   });
 
   describe('sign-in client', () => {
@@ -146,6 +183,7 @@ describe('AdminSite', () => {
 
     test('is public, code flow only, with no password or SRP sign-in', () => {
       const c = client();
+      expect(c.ClientName).toBe('AdminWeb');
       expect(c.GenerateSecret).toBe(false);
       expect(c.AllowedOAuthFlows).toEqual(['code']);
       expect(c.AllowedOAuthScopes).toEqual(['openid', 'email']);
@@ -153,7 +191,7 @@ describe('AdminSite', () => {
       expect(c.SupportedIdentityProviders).toEqual(['COGNITO']);
       expect(c.PreventUserExistenceErrors).toBe('ENABLED');
       expect(c.EnableTokenRevocation).toBe(true);
-      expect(c.UserPoolId).toEqual({ Ref: only('AWS::Cognito::UserPool').id });
+      expect(c.UserPoolId).toEqual({ Ref: adminPool().id });
     });
 
     test('returns only to the site itself, over HTTPS', () => {
@@ -169,12 +207,11 @@ describe('AdminSite', () => {
       expect([c.AccessTokenValidity, c.IdTokenValidity, c.RefreshTokenValidity]).toEqual([60, 60, 60]);
     });
 
-    test('the admins group exists on the rider pool', () => {
-      template.resourceCountIs('AWS::Cognito::UserPoolGroup', 1);
-      template.hasResourceProperties('AWS::Cognito::UserPoolGroup', {
-        GroupName: 'admins',
-        UserPoolId: { Ref: only('AWS::Cognito::UserPool').id },
-      });
+    test('is the only client on the admin pool', () => {
+      const onAdminPool = Object.values(template.findResources('AWS::Cognito::UserPoolClient')).filter(
+        (c) => JSON.stringify(c.Properties.UserPoolId) === JSON.stringify({ Ref: adminPool().id }),
+      );
+      expect(onAdminPool).toEqual([siteClient().resource]);
     });
 
     test('config.json tells the page the client, sign-in host and return address', () => {
@@ -184,7 +221,7 @@ describe('AdminSite', () => {
       const config = JSON.stringify(markers[1]);
       expect(Object.keys(markers[1])).toHaveLength(3);
       expect(config).toContain(JSON.stringify({ Ref: siteClient().id }));
-      expect(config).toContain(JSON.stringify({ Ref: only('AWS::Cognito::UserPoolDomain').id }));
+      expect(config).toContain(JSON.stringify({ Ref: adminDomain().id }));
       expect(config).toContain('.auth.us-east-2.amazoncognito.com');
       expect(config).toContain(JSON.stringify({ 'Fn::GetAtt': [only('AWS::CloudFront::Distribution').id, 'DomainName'] }));
     });

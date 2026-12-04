@@ -14,6 +14,8 @@ export interface Stage {
    * must be unique across all of AWS, and riders see it in the address bar.
    */
   readonly signInDomainPrefix: string;
+  /** The same for the admin pool's sign-in page, used only by the admin site. */
+  readonly adminSignInDomainPrefix: string;
   /** Where the sign-in page sends the user back to: the app's own link scheme (its applicationId). */
   readonly signInCallback: string;
   readonly signOutCallback: string;
@@ -29,16 +31,24 @@ export interface Stage {
 /** The app's applicationId; each stage's app adds its own suffix (none for prod). */
 const APP_ID = 'com.danielbrog.activitystats';
 
+interface StageOptions {
+  readonly signInDomainPrefix: string;
+  readonly adminSignInDomainPrefix: string;
+  /** The app's applicationId in this stage: the sign-in page returns to its link scheme. */
+  readonly appId: string;
+  readonly keepData: boolean;
+  readonly alerts: boolean;
+}
+
 const stage = (
   name: StageName,
   stackId: string,
-  signInDomainPrefix: string,
-  appId: string,
-  { keepData, alerts }: { keepData: boolean; alerts: boolean },
+  { signInDomainPrefix, adminSignInDomainPrefix, appId, keepData, alerts }: StageOptions,
 ): Stage => ({
   name,
   stackId,
   signInDomainPrefix,
+  adminSignInDomainPrefix,
   signInCallback: `${appId}://auth/callback`,
   signOutCallback: `${appId}://auth/signout`,
   keepData,
@@ -46,8 +56,17 @@ const stage = (
 });
 
 export const STAGES: Record<StageName, Stage> = {
-  prod: stage('prod', 'ActivityStats', 'activity-stats-login', APP_ID, { keepData: true, alerts: true }),
-  staging: stage('staging', 'ActivityStats-Staging', 'activity-stats-login-staging', `${APP_ID}.staging`, {
+  prod: stage('prod', 'ActivityStats', {
+    signInDomainPrefix: 'activity-stats-login',
+    adminSignInDomainPrefix: 'activity-stats-admin',
+    appId: APP_ID,
+    keepData: true,
+    alerts: true,
+  }),
+  staging: stage('staging', 'ActivityStats-Staging', {
+    signInDomainPrefix: 'activity-stats-login-staging',
+    adminSignInDomainPrefix: 'activity-stats-admin-staging',
+    appId: `${APP_ID}.staging`,
     keepData: false,
     alerts: false,
   }),

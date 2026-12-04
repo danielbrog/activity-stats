@@ -27,16 +27,16 @@ export const adminSiteCsp = (signInUrl: string): string =>
   ].join('; ');
 
 export interface AdminSiteProps {
-  /** The rider pool; admins are its users in the `admins` group. */
+  /** The admin pool: every account in it is an admin. */
   readonly userPool: cognito.IUserPool;
-  /** The hosted sign-in page's base URL, `https://<prefix>.auth.<region>.amazoncognito.com`. */
+  /** The admin pool's sign-in page, `https://<prefix>.auth.<region>.amazoncognito.com`. */
   readonly signInUrl: string;
 }
 
 /**
  * The admin-only website (plans: segment review): a private bucket of static files served by
- * CloudFront, with strict security headers, and its own Cognito sign-in client. The address is
- * public; the pages are protected by signing in, not by being hard to find.
+ * CloudFront, with strict security headers, and a sign-in client on the admin pool. The address
+ * is public; the pages are protected by signing in, not by being hard to find.
  *
  * The files come from git (admin-site/public), so the bucket is emptied and deleted with the
  * stack in every stage. Billed per request, within CloudFront's free tier.
@@ -46,7 +46,7 @@ export class AdminSite extends Construct {
   readonly url: string;
   /** The CloudFront domain, for CORS in a later slice. */
   readonly domainName: string;
-  /** The `AdminWeb` sign-in client, for the API authorizer and admin check in a later slice. */
+  /** The `AdminWeb` sign-in client, for the admin routes' authorizer in a later slice. */
   readonly clientId: string;
 
   constructor(scope: Construct, id: string, props: AdminSiteProps) {
@@ -113,6 +113,7 @@ export class AdminSite extends Construct {
     // throws it away). Not on the API's authorizer yet: that comes with the admin routes.
     const client = new cognito.UserPoolClient(this, 'Client', {
       userPool: props.userPool,
+      userPoolClientName: 'AdminWeb',
       generateSecret: false,
       authFlows: { user: false, userPassword: false, userSrp: false, custom: false, adminUserPassword: false },
       oAuth: {
