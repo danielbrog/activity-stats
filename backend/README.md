@@ -17,7 +17,7 @@ goes into the APK. The full data model and rules are in
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
 | API | API Gateway HTTP API | Every route needs a Cognito token; throttled to 20 requests/s |
 | Logic | 7 Lambda functions | Node 22 on ARM |
-| Admin site | Private S3 bucket behind CloudFront | Static pages from [`admin-site/public`](admin-site/public), for reviewing segments (a placeholder for now) |
+| Admin site | Private S3 bucket behind CloudFront | Pages from [`admin-site/`](admin-site), for reviewing segments (a placeholder for now) |
 
 ## API
 
@@ -109,6 +109,14 @@ npm test             # Lambda and stack tests, no AWS account needed
 npm run synth        # build the CloudFormation template into cdk.out/
 ```
 
+`npm run build` type-checks both the backend and the admin site. The admin site is plain
+TypeScript in `admin-site/src` (no framework) plus static files in `admin-site/public`. Synth
+and deploy bundle it with esbuild on this machine, no Docker, into one `app.js` next to the
+pages; a build error stops the deploy. Every element goes through `el()`, which sets only
+text, and a test fails if the site's code writes raw HTML or runs text as code. When the
+esbuild settings in `lib/admin-site-build.ts` change, bump `BUNDLE_REV` there, or the deploy
+skips the upload.
+
 ## Stages
 
 The same stack is deployed twice, each copy in its own AWS account inside one AWS Organization,
@@ -151,8 +159,9 @@ signed in to a different account than that stage's.
 
 The outputs are `ApiUrl`, `UserPoolId`, `AppClientId`, `SignInUrl`, `Region`, `AdminSiteUrl`
 and `AdminUserPoolId`; the app needs three of them (see the main
-[README](../README.md#building-from-source)). None is a secret. Each deploy uploads the admin
-site's pages and clears CloudFront's cache; the first deploy with CloudFront takes a few minutes.
+[README](../README.md#building-from-source)). None is a secret. Each deploy that changes the admin
+site uploads its pages and clears CloudFront's cache; the first deploy with CloudFront takes a
+few minutes.
 
 Cost for personal use is close to nothing: everything bills per request, within the free tiers
 (CloudFront's too: 1 TB and 10 million requests a month) and Cognito's Lite plan (both pools;
