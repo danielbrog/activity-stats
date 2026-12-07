@@ -193,7 +193,7 @@ export class ActivityStatsStack extends Stack {
       // Error stack traces point at the TypeScript source, not the minified bundle.
       NODE_OPTIONS: '--enable-source-maps',
     };
-    const fn = (name: string, file: string, description: string, extraEnvironment: Record<string, string> = {}) =>
+    const createLambda = (name: string, file: string, description: string, extraEnvironment: Record<string, string> = {}) =>
       new NodejsFunction(this, name, {
         entry: path.join(__dirname, '..', 'lambda', file),
         handler: 'handler',
@@ -212,21 +212,21 @@ export class ActivityStatsStack extends Stack {
       });
 
     const usageEnvironment = { USAGE_TABLE_NAME: usage.tableName };
-    const putActivity = fn('PutActivity', 'put-activity.ts', 'Saves a ride summary if it is newer than the stored one', usageEnvironment);
-    const listActivities = fn('ListActivities', 'list-activities.ts', 'Lists rides saved since a given server time');
-    const putTrack = fn('PutTrack', 'put-track.ts', 'Checks an uploaded track file and stores a clean copy', usageEnvironment);
-    const getTrack = fn('GetTrack', 'get-track.ts', 'Returns a track file, counting it towards the daily download limit', usageEnvironment);
+    const putActivity = createLambda('PutActivity', 'put-activity.ts', 'Saves a ride summary if it is newer than the stored one', usageEnvironment);
+    const listActivities = createLambda('ListActivities', 'list-activities.ts', 'Lists rides saved since a given server time');
+    const putTrack = createLambda('PutTrack', 'put-track.ts', 'Checks an uploaded track file and stores a clean copy', usageEnvironment);
+    const getTrack = createLambda('GetTrack', 'get-track.ts', 'Returns a track file, counting it towards the daily download limit', usageEnvironment);
     const segmentEnvironment = { SEGMENTS_TABLE_NAME: segments.tableName };
-    const putSegment = fn('PutSegment', 'put-segment.ts', 'Saves a personal segment if it is newer than the stored one', {
+    const putSegment = createLambda('PutSegment', 'put-segment.ts', 'Saves a personal segment if it is newer than the stored one', {
       ...segmentEnvironment,
       ...usageEnvironment,
     });
-    const listSegments = fn('ListSegments', 'list-segments.ts', 'Lists personal segments and reviews saved since a given server time', segmentEnvironment);
-    const reviewSegment = fn('ReviewSegment', 'review-segment.ts', 'Submits a personal segment for review, or withdraws it', {
+    const listSegments = createLambda('ListSegments', 'list-segments.ts', 'Lists personal segments and reviews saved since a given server time', segmentEnvironment);
+    const reviewSegment = createLambda('ReviewSegment', 'review-segment.ts', 'Submits a personal segment for review, or withdraws it', {
       ...segmentEnvironment,
       ...usageEnvironment,
     });
-    const adminReviews = fn('AdminReviews', 'admin-reviews.ts', 'Admin only: lists segments waiting for review', segmentEnvironment);
+    const adminReviews = createLambda('AdminReviews', 'admin-reviews.ts', 'Admin only: lists segments waiting for review', segmentEnvironment);
 
     // Each function gets only what it needs. Which user's data it touches is checked in code,
     // from the verified token.
