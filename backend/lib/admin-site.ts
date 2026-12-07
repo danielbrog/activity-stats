@@ -11,8 +11,9 @@ import { ADMIN_SITE_DIR, BUNDLE_REV, buildAdminSite } from './admin-site-build';
 /**
  * What the admin site's pages may load: only its own files, and fetch only from itself and the
  * Cognito sign-in host (`https://<prefix>.auth.<region>.amazoncognito.com`, for the token
- * exchange). Later slices add the exact API host to connect-src and the map tiles to img-src;
- * never 'unsafe-inline', data: scripts or wildcards.
+ * exchange). The API will be reached through the site's own `/admin/*` path, so connect-src
+ * stays 'self'; a later slice adds the map tiles to img-src. Never 'unsafe-inline', data:
+ * scripts or wildcards.
  */
 export const adminSiteCsp = (signInUrl: string): string =>
   [
@@ -44,10 +45,10 @@ export interface AdminSiteProps {
 export class AdminSite extends Construct {
   /** `https://<id>.cloudfront.net`, with no trailing slash. */
   readonly url: string;
-  /** The CloudFront domain, for CORS in a later slice. */
+  /** The CloudFront domain, `<id>.cloudfront.net`. */
   readonly domainName: string;
-  /** The `AdminWeb` sign-in client, for the admin routes' authorizer in a later slice. */
-  readonly clientId: string;
+  /** The `AdminWeb` sign-in client: the admin routes' authorizer accepts only its tokens. */
+  readonly client: cognito.IUserPoolClient;
 
   constructor(scope: Construct, id: string, props: AdminSiteProps) {
     super(scope, id);
@@ -110,7 +111,7 @@ export class AdminSite extends Construct {
     // code flow on the hosted sign-in page. Cognito doesn't require PKCE; the page always sends
     // it, but the real defence is that codes only ever return to this exact HTTPS address.
     // No password or SRP flows, and the refresh token is the shortest Cognito allows (the page
-    // throws it away). Not on the API's authorizer yet: that comes with the admin routes.
+    // throws it away). The API's admin authorizer accepts tokens from this client only.
     const client = new cognito.UserPoolClient(this, 'Client', {
       userPool: props.userPool,
       userPoolClientName: 'AdminWeb',
@@ -172,6 +173,6 @@ export class AdminSite extends Construct {
 
     this.domainName = distribution.distributionDomainName;
     this.url = url;
-    this.clientId = client.userPoolClientId;
+    this.client = client;
   }
 }

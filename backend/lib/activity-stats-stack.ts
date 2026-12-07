@@ -123,9 +123,9 @@ export class ActivityStatsStack extends Stack {
     });
 
     // --- Segments (docs/database/segments.md) ---
-    // On-demand, and backed up and kept like Activities in prod. Only the segment Lambdas below use
-    // Segments; VerifiedSegments and PublicSegmentTiles start empty, for the review and
-    // catalogue slices, and no rider-facing Lambda may write them.
+    // On-demand, and backed up and kept like Activities in prod. Only the segment Lambdas below
+    // use Segments (AdminReviews read-only); VerifiedSegments and PublicSegmentTiles start empty,
+    // for the review and catalogue slices, and no rider-facing Lambda may write them.
     const keptTable = (id: string, partitionKey: dynamodb.Attribute, sortKey?: dynamodb.Attribute) =>
       new dynamodb.Table(this, id, {
         partitionKey,
@@ -154,8 +154,8 @@ export class ActivityStatsStack extends Stack {
       projectionType: dynamodb.ProjectionType.ALL,
     });
     // Server-owned copies made on approval, and the search index phones read by map tile.
-    // Nothing uses them yet: the review and catalogue slices will grant their admin Lambdas
-    // write access; rider-facing Lambdas only ever get read access to the tiles.
+    // Nothing uses them yet: approving a review (a later slice) will grant AdminReviews write
+    // access; rider-facing Lambdas only ever get read access to the tiles.
     keptTable('VerifiedSegments', str('segmentId'));
     keptTable('PublicSegmentTiles', str('tile'), str('segmentId'));
 
@@ -193,7 +193,7 @@ export class ActivityStatsStack extends Stack {
       // Error stack traces point at the TypeScript source, not the minified bundle.
       NODE_OPTIONS: '--enable-source-maps',
     };
-    const fn = (name: string, file: string, description: string, extraEnvironment: Record<string, string> = {}) =>
+    const createLambda = (name: string, file: string, description: string, extraEnvironment: Record<string, string> = {}) =>
       new NodejsFunction(this, name, {
         entry: path.join(__dirname, '..', 'lambda', file),
         handler: 'handler',
@@ -212,20 +212,21 @@ export class ActivityStatsStack extends Stack {
       });
 
     const usageEnvironment = { USAGE_TABLE_NAME: usage.tableName };
-    const putActivity = fn('PutActivity', 'put-activity.ts', 'Saves a ride summary if it is newer than the stored one', usageEnvironment);
-    const listActivities = fn('ListActivities', 'list-activities.ts', 'Lists rides saved since a given server time');
-    const putTrack = fn('PutTrack', 'put-track.ts', 'Checks an uploaded track file and stores a clean copy', usageEnvironment);
-    const getTrack = fn('GetTrack', 'get-track.ts', 'Returns a track file, counting it towards the daily download limit', usageEnvironment);
+    const putActivity = createLambda('PutActivity', 'put-activity.ts', 'Saves a ride summary if it is newer than the stored one', usageEnvironment);
+    const listActivities = createLambda('ListActivities', 'list-activities.ts', 'Lists rides saved since a given server time');
+    const putTrack = createLambda('PutTrack', 'put-track.ts', 'Checks an uploaded track file and stores a clean copy', usageEnvironment);
+    const getTrack = createLambda('GetTrack', 'get-track.ts', 'Returns a track file, counting it towards the daily download limit', usageEnvironment);
     const segmentEnvironment = { SEGMENTS_TABLE_NAME: segments.tableName };
-    const putSegment = fn('PutSegment', 'put-segment.ts', 'Saves a personal segment if it is newer than the stored one', {
+    const putSegment = createLambda('PutSegment', 'put-segment.ts', 'Saves a personal segment if it is newer than the stored one', {
       ...segmentEnvironment,
       ...usageEnvironment,
     });
-    const listSegments = fn('ListSegments', 'list-segments.ts', 'Lists personal segments and reviews saved since a given server time', segmentEnvironment);
-    const reviewSegment = fn('ReviewSegment', 'review-segment.ts', 'Submits a personal segment for review, or withdraws it', {
+    const listSegments = createLambda('ListSegments', 'list-segments.ts', 'Lists personal segments and reviews saved since a given server time', segmentEnvironment);
+    const reviewSegment = createLambda('ReviewSegment', 'review-segment.ts', 'Submits a personal segment for review, or withdraws it', {
       ...segmentEnvironment,
       ...usageEnvironment,
     });
+    const adminReviews = createLambda('AdminReviews', 'admin-reviews.ts', 'Admin only: lists segments waiting for review', segmentEnvironment);
 
     // Each function gets only what it needs. Which user's data it touches is checked in code,
     // from the verified token.
@@ -239,7 +240,7 @@ export class ActivityStatsStack extends Stack {
     usage.grant(getTrack, 'dynamodb:UpdateItem');
     usage.grant(putSegment, 'dynamodb:UpdateItem');
     usage.grant(reviewSegment, 'dynamodb:UpdateItem');
-    // Narrower than grantReadWriteData / grantReadData: Segments will also hold server-owned
+    // Narrower than grantReadWriteData / grantReadData: Segments also holds server-owned
     // review items, so these may only write a segment item and list by the rider's own index.
     segments.grant(putSegment, 'dynamodb:PutItem', 'dynamodb:GetItem');
     // Submit and withdraw: check the segment item, update the review item. Which item each may
@@ -251,6 +252,14 @@ export class ActivityStatsStack extends Stack {
         resources: [`${segments.tableArn}/index/${SYNCED_AT_INDEX}`],
       }),
     );
+    // The review queue, read-only: list waiting reviews across riders, then read each segment.
+    adminReviews.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:Query'],
+        resources: [`${segments.tableArn}/index/${REVIEW_QUEUE_INDEX}`],
+      }),
+    );
+    adminReviews.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem'], resources: [segments.tableArn] }));
 
     // --- API ---
     const authorizer = new HttpUserPoolAuthorizer('CognitoAuthorizer', userPool, {
@@ -260,13 +269,19 @@ export class ActivityStatsStack extends Stack {
       description: 'Activity Stats sync API',
       defaultAuthorizer: authorizer,
     });
-    const route = (routePath: string, method: apigw.HttpMethod, handler: NodejsFunction) =>
+    const addRoute = (routePath: string, method: apigw.HttpMethod, handler: NodejsFunction, routeAuthorizer: apigw.IHttpRouteAuthorizer) =>
       api.addRoutes({
         path: routePath,
         methods: [method],
         integration: new HttpLambdaIntegration(`${handler.node.id}Integration`, handler),
-        authorizer,
+        authorizer: routeAuthorizer,
       });
+    // Rider routes. Admin paths must go through adminRoute() below: on this authorizer any rider
+    // (and anyone can sign up) would get in.
+    const route = (routePath: string, method: apigw.HttpMethod, handler: NodejsFunction) => {
+      if (routePath.startsWith('/admin')) throw new Error(`${routePath} is an admin path: use adminRoute()`);
+      addRoute(routePath, method, handler, authorizer);
+    };
     route('/activities/{id}', apigw.HttpMethod.PUT, putActivity);
     route('/activities', apigw.HttpMethod.GET, listActivities);
     // Uploads go through the API, not straight to S3, so every file is checked before it is stored.
@@ -315,6 +330,19 @@ export class ActivityStatsStack extends Stack {
     // --- Admin site ---
     const adminSite = new AdminSite(this, 'AdminSite', { userPool: adminPool, signInUrl: adminDomain.baseUrl() });
 
+    // --- Admin routes ---
+    // Their own authorizer: only tokens the admin pool issued to the AdminWeb client. A rider
+    // token fails here before any Lambda runs, and an admin token fails on the rider routes.
+    // The Lambdas don't check again; adminRoute() is the only way to add an /admin path.
+    const adminAuthorizer = new HttpUserPoolAuthorizer('AdminAuthorizer', adminPool, {
+      userPoolClients: [adminSite.client],
+    });
+    const adminRoute = (routePath: string, method: apigw.HttpMethod, handler: NodejsFunction) => {
+      if (!routePath.startsWith('/admin/')) throw new Error(`${routePath} is not an admin path`);
+      addRoute(routePath, method, handler, adminAuthorizer);
+    };
+    adminRoute('/admin/reviews', apigw.HttpMethod.GET, adminReviews);
+
     // --- Alerts (only stages with alerts: prod) ---
     if (stage.alerts) {
       if (!props.alarmEmail) throw new Error(`The ${stage.name} stage emails alerts, so it needs an alarm email`);
@@ -326,6 +354,7 @@ export class ActivityStatsStack extends Stack {
         [putSegment, 'Saving a segment failed'],
         [listSegments, 'Listing changed segments failed'],
         [reviewSegment, 'Submitting or withdrawing a segment failed'],
+        [adminReviews, 'Listing the review queue failed'],
       ]);
     }
 

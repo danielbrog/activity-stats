@@ -44,7 +44,7 @@ I built this Android app to track my bike rides. It records a ride with the phon
 ## What it's built with
 
 - **App:** Kotlin and Jetpack Compose. Room stores rides, DataStore stores settings, and WorkManager runs sync in the background. Google's fused location provider supplies GPS. Maps use Maps Compose, and sign-in uses AppAuth.
-- **Backend:** written with the AWS CDK in TypeScript. API Gateway passes requests to seven small Lambda functions. Ride summaries, segments and per-account usage counts go in DynamoDB, and the GPS tracks go in S3, checked by the server before they're stored. Cognito handles sign-in, using OAuth 2.0 with PKCE, and its JWTs are checked by API Gateway before any function runs. A few CloudWatch alarms and a $5 monthly budget email me if something goes wrong.
+- **Backend:** written with the AWS CDK in TypeScript. API Gateway passes requests to eight small Lambda functions. Ride summaries, segments and per-account usage counts go in DynamoDB, and the GPS tracks go in S3, checked by the server before they're stored. Cognito handles sign-in, using OAuth 2.0 with PKCE, and its JWTs are checked by API Gateway before any function runs. A few CloudWatch alarms and a $5 monthly budget email me if something goes wrong.
 - **Tests:** JUnit for the app logic, Room tests that run on the phone, and Jest for the backend.
 
 ## How it fits together

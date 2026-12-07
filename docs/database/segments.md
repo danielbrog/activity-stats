@@ -164,7 +164,8 @@ Resubmitting after `UNPUBLISHED` makes a new verified segment if approved.
 **Built so far:** `PUT /segments/{id}`, `GET /segments`, and submit and withdraw (without the
 duplicate check yet; see [server.md](server.md)). The phone syncs personal segments and their
 review results, and Settings → Public segments submits and withdraws (saving the reply's review
-at once, then asking for a sync). The rest come with the admin and catalogue slices.
+at once, then asking for a sync). `GET /admin/reviews` lists the queue for admins. The rest
+come with the admin and catalogue slices.
 
 | Route | Who | Work |
 |---|---|---|
@@ -172,8 +173,8 @@ at once, then asking for a sync). The rest come with the admin and catalogue sli
 | `GET /segments?since=T` | rider | Query `bySyncedAt`, `syncedAt > T` (the phone asks from 5 minutes before its cursor) |
 | `POST /segments/{id}/submit` | rider | Transaction: check `SEG#id` exists and isn't deleted; review → `SUBMITTED` with `queue`; run the duplicate check (later) |
 | `POST /segments/{id}/withdraw` | rider | Review `SUBMITTED` → `PRIVATE`, remove `queue` |
-| `GET /admin/reviews` | admin | Query `reviewQueue`, then fetch the `SEG#` items |
-| `POST /admin/reviews/{userId}/{id}/approve` | admin | Transaction: Put `VerifiedSegments` (new id, version 1); Put tile rows; review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED` |
+| `GET /admin/reviews` | admin | Query `reviewQueue`, then fetch the `SEG#` items (consistent reads), 25 a page |
+| `POST /admin/reviews/{userId}/{id}/approve` | admin | Transaction: Put `VerifiedSegments` (new id, version 1); Put tile rows; review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED`; a missing review is 410 |
 | `POST /admin/reviews/{userId}/{id}/reject` | admin | Review → `REJECTED` with `reviewNote`, remove `queue` |
 | `PATCH /admin/verified/{id}` | admin | Name only: bump `version`, rewrite tile rows |
 | `POST /admin/verified/{id}/replace` | admin | Publish a corrected line as a new verified segment; set `replacedBy`; unpublish the old |
@@ -185,10 +186,12 @@ starts are within 25 m, the ends within 25 m, and at least 90% of the submission
 within 25 m of its line. The first match is stored as `possibleDuplicateOf`; it is a hint for
 the admin, not a block.
 
-Admin routes will use their own API authorizer, which accepts only tokens from the admin
+Admin routes use their own API authorizer, which accepts only tokens from the admin
 pool's `AdminWeb` client: a rider token fails its issuer check, so the gateway refuses it with
 401 before any Lambda runs. Admin accounts live in that separate pool, so an admin's user id is
-never a rider's and can't select a rider's rows by accident.
+never a rider's and can't select a rider's rows by accident. Admin routes never answer 403 and
+use 404 only for "no such route" (the admin site's CloudFront replaces both with its error page;
+see [server.md](server.md#the-admin-review-queue)).
 
 ## Permissions (CDK)
 
@@ -198,7 +201,8 @@ never a rider's and can't select a rider's rows by accident.
 | list segments | query `bySyncedAt` only | — | — |
 | submit, withdraw | update an item and condition-check one | — | — |
 | list verified (tiles) | — | — | read |
-| admin routes | read and write | read and write | read and write |
+| admin list (`AdminReviews`, built) | query `reviewQueue` and get an item | — | — |
+| approve, reject and the verified routes (later; also `AdminReviews`) | read and write | read and write | read and write |
 
 No rider-facing Lambda can write a verified segment: AWS refuses the write.
 
