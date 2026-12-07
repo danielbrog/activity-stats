@@ -1,5 +1,4 @@
-import * as path from 'path';
-import { Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { DockerImage, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import { S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
@@ -7,6 +6,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { Construct } from 'constructs';
+import { ADMIN_SITE_DIR, BUNDLE_REV, buildAdminSite } from './admin-site-build';
 
 /**
  * What the admin site's pages may load: only its own files, and fetch only from itself and the
@@ -38,8 +38,8 @@ export interface AdminSiteProps {
  * CloudFront, with strict security headers, and a sign-in client on the admin pool. The address
  * is public; the pages are protected by signing in, not by being hard to find.
  *
- * The files come from git (admin-site/public), so the bucket is emptied and deleted with the
- * stack in every stage. Billed per request, within CloudFront's free tier.
+ * The files are built from git (admin-site/src bundled by esbuild, plus admin-site/public), so
+ * the bucket is emptied and deleted with the stack in every stage. Billed per request, within CloudFront's free tier.
  */
 export class AdminSite extends Construct {
   /** `https://<id>.cloudfront.net`, with no trailing slash. */
@@ -136,7 +136,22 @@ export class AdminSite extends Construct {
     // policy's 1-second minimum; the invalidation makes a deploy show at once regardless.
     new BucketDeployment(this, 'Deploy', {
       sources: [
-        Source.asset(path.join(__dirname, '..', 'admin-site', 'public')),
+        // The whole admin-site folder, not just public/: the upload is skipped unless the
+        // asset hash changes, and the hash comes from this folder's files, so src/ must be in it.
+        Source.asset(ADMIN_SITE_DIR, {
+          bundling: {
+            // Never used: the local build always runs, and a failure throws instead of
+            // falling back to Docker.
+            image: DockerImage.fromRegistry('admin-site-builds-locally'),
+            environment: { BUNDLE_REV },
+            local: {
+              tryBundle(outputDir: string) {
+                buildAdminSite(outputDir);
+                return true;
+              },
+            },
+          },
+        }),
         Source.jsonData('config.json', {
           region: Stack.of(this).region,
           clientId: client.userPoolClientId,
