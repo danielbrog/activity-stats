@@ -29,6 +29,9 @@ const FORBIDDEN = [
   /\bimport\s*\(/,
   /\bimportScripts\b/,
   /\bnew\s+Worker\b/,
+  // Tokens stay in sessionStorage and are never logged.
+  /\blocalStorage\b/,
+  /\bconsole\./,
 ];
 
 describe('admin site build', () => {
@@ -39,7 +42,7 @@ describe('admin site build', () => {
   test('makes one script plus the static pages, and nothing else', () => {
     expect(fs.readdirSync(out).sort()).toEqual(['app.js', 'error.html', 'index.html']);
     // config.json comes from the deployment itself, per stage; a copy here would be overwritten.
-    expect(fs.readFileSync(path.join(out, 'app.js'), 'utf8')).toContain('Loaded');
+    expect(fs.readFileSync(path.join(out, 'app.js'), 'utf8')).toContain('Sign in');
   });
 
   test('a hand-made public/app.js is refused, not shipped over the built one', () => {
@@ -67,7 +70,7 @@ describe('admin site build', () => {
     }
   });
 
-  test('neither the sources nor the built script can turn text into markup or code', () => {
+  test('neither the sources nor the built script can turn text into markup or code, or leak tokens', () => {
     const srcDir = path.join(ADMIN_SITE_DIR, 'src');
     const files = [
       ...fs
@@ -88,6 +91,11 @@ describe('admin site build', () => {
       }
     }
   });
+});
+
+test('the sign-in logic touches no page globals, so jest tests what ships', () => {
+  const auth = fs.readFileSync(path.join(ADMIN_SITE_DIR, 'src', 'auth.ts'), 'utf8');
+  expect(auth.match(/\b(window|document|sessionStorage|localStorage|location|history|navigator)\b/g)).toBeNull();
 });
 
 describe('admin site deployment with real bundling', () => {
