@@ -32,6 +32,12 @@ export const reviewKey = (id: string) => `${segmentKey(id)}${REVIEW_SUFFIX}`;
 /** Exactly `SEG#<id>` or `SEG#<id>#REVIEW`, with an id as `pathIdOf` allows. */
 const SORT_KEY = /^SEG#([A-Za-z0-9-]{1,64})(#REVIEW)?$/;
 
+/** The segment id in a review item's sort key (`SEG#<id>#REVIEW`), or null for any other shape. */
+export function reviewSegmentIdOf(sk: unknown): string | null {
+  const match = typeof sk === 'string' ? SORT_KEY.exec(sk) : null;
+  return match && match[2] ? match[1] : null;
+}
+
 /** What a phone gets of each item type: an allow-list, so nothing server-only leaks. */
 const SEGMENT_FIELDS = ['name', 'path', 'distanceMeters', 'sport', 'createdAt', 'updatedAt', 'deletedAt', 'syncedAt'] as const;
 const REVIEW_FIELDS = ['status', 'submittedAt', 'decidedAt', 'reviewNote', 'verifiedSegmentId', 'syncedAt'] as const;

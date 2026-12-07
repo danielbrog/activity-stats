@@ -67,6 +67,7 @@ describe('ActivityStatsStack (prod)', () => {
     expect(keys).toEqual([
       'GET /activities',
       'GET /activities/{id}/track',
+      'GET /admin/reviews',
       'GET /segments',
       'POST /segments/{id}/submit',
       'POST /segments/{id}/withdraw',
@@ -78,7 +79,30 @@ describe('ActivityStatsStack (prod)', () => {
       expect(route.Properties.AuthorizationType).toBe('JWT');
       expect(route.Properties.AuthorizerId).toBeDefined();
     }
-    template.resourceCountIs('AWS::ApiGatewayV2::Authorizer', 1);
+    template.resourceCountIs('AWS::ApiGatewayV2::Authorizer', 2);
+  });
+
+  test('admin routes take only admin-site tokens, every other route only app tokens', () => {
+    const idOf = (type: string, prefix: string) => {
+      const ids = Object.keys(template.findResources(type)).filter((id) => id.startsWith(prefix));
+      expect(ids).toHaveLength(1);
+      return ids[0];
+    };
+    const authorizers = template.findResources('AWS::ApiGatewayV2::Authorizer');
+    const authorizerFor = (pool: string, client: string) => {
+      const found = Object.entries(authorizers).filter(([, a]) => {
+        const { Audience, Issuer } = a.Properties.JwtConfiguration;
+        return JSON.stringify(Audience) === JSON.stringify([{ Ref: client }]) && JSON.stringify(Issuer).includes(JSON.stringify({ Ref: pool }));
+      });
+      expect(found).toHaveLength(1);
+      return found[0][0];
+    };
+    const rider = authorizerFor(idOf('AWS::Cognito::UserPool', 'UsersV2'), idOf('AWS::Cognito::UserPoolClient', 'UsersV2AndroidApp'));
+    const admin = authorizerFor(idOf('AWS::Cognito::UserPool', 'AdminUsers'), idOf('AWS::Cognito::UserPoolClient', 'AdminSiteClient'));
+    for (const route of Object.values(template.findResources('AWS::ApiGatewayV2::Route'))) {
+      const isAdmin = (route.Properties.RouteKey as string).split(' ')[1].startsWith('/admin');
+      expect(route.Properties.AuthorizerId).toEqual({ Ref: isAdmin ? admin : rider });
+    }
   });
 
   test('requests are throttled so a bug cannot run up a bill', () => {
@@ -133,11 +157,11 @@ describe('ActivityStatsStack (prod)', () => {
     ]);
   });
 
-  test('the seven functions run Node 22 on ARM with short timeouts', () => {
+  test('the eight functions run Node 22 on ARM with short timeouts', () => {
     const functions = template.findResources('AWS::Lambda::Function', {
       Properties: { Runtime: 'nodejs22.x' },
     });
-    expect(Object.keys(functions)).toHaveLength(7);
+    expect(Object.keys(functions)).toHaveLength(8);
     for (const f of Object.values(functions)) {
       expect(f.Properties.Architectures).toEqual(['arm64']);
       expect(f.Properties.Timeout).toBe(10);
@@ -171,6 +195,7 @@ describe('ActivityStatsStack (prod)', () => {
   test('each function has an error alarm and the API a server-error alarm, all emailing', () => {
     const alarms = Object.values(template.findResources('AWS::CloudWatch::Alarm'));
     expect(alarms.map((a) => a.Properties.AlarmName).sort()).toEqual([
+      'ActivityStats-AdminReviewsErrors',
       'ActivityStats-ApiServerErrors',
       'ActivityStats-GetTrackErrors',
       'ActivityStats-ListActivitiesErrors',
@@ -302,7 +327,7 @@ describe('ActivityStatsStack (prod)', () => {
   test('only the segment functions are told the segment table, and nothing the verified ones', () => {
     const functions = Object.values(template.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } }));
     const withSegments = functions.filter((f) => 'SEGMENTS_TABLE_NAME' in (f.Properties.Environment?.Variables ?? {}));
-    expect(withSegments).toHaveLength(3);
+    expect(withSegments).toHaveLength(4);
     // PutSegment and ReviewSegment also count towards the day's edits or submits.
     const withUsage = functions.filter((f) => 'USAGE_TABLE_NAME' in (f.Properties.Environment?.Variables ?? {}));
     expect(withUsage).toHaveLength(5);
@@ -322,6 +347,7 @@ describe('ActivityStatsStack (prod)', () => {
       PutSegment: ['SEGMENTS_TABLE_NAME', 'USAGE_TABLE_NAME'],
       ListSegments: ['SEGMENTS_TABLE_NAME'],
       ReviewSegment: ['SEGMENTS_TABLE_NAME', 'USAGE_TABLE_NAME'],
+      AdminReviews: ['SEGMENTS_TABLE_NAME'],
     };
     const functions = Object.entries(template.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } }));
     expect(functions).toHaveLength(Object.keys(needs).length);
@@ -383,10 +409,28 @@ describe('ActivityStatsStack (prod)', () => {
       expect(review).not.toContain(`dynamodb:${action}`);
     }
 
-    // No function in the stack may touch the verified tables yet: only the admin routes will.
+    // No function in the stack may touch the verified tables yet: only approving a review will.
     const everyPolicy = JSON.stringify(policies.map((p) => p.Properties.PolicyDocument));
     expect(everyPolicy).not.toContain(verifiedId);
     expect(everyPolicy).not.toContain(tilesId);
+  });
+
+  test('the admin list may only query the review queue and read single items, and nothing else may read the queue', () => {
+    const [segmentsId] = tableWithKeys({ userId: 'HASH', sk: 'RANGE' })!;
+    const policies = Object.values(template.findResources('AWS::IAM::Policy'));
+    const policy = policies.find((p) => JSON.stringify(p.Properties.Roles).includes('AdminReviews'))!;
+    type Statement = { Action: string | string[]; Resource: unknown };
+    const statements = (policy.Properties.PolicyDocument.Statement as Statement[]).map((st) => ({
+      actions: ([] as string[]).concat(st.Action),
+      resource: JSON.stringify(st.Resource),
+    }));
+    expect(statements).toEqual([
+      { actions: ['dynamodb:Query'], resource: expect.stringMatching(/\/index\/reviewQueue"\]\]\}$/) },
+      { actions: ['dynamodb:GetItem'], resource: JSON.stringify({ 'Fn::GetAtt': [segmentsId, 'Arn'] }) },
+    ]);
+    expect(statements[0].resource).toContain(segmentsId);
+    const readers = policies.filter((p) => JSON.stringify(p.Properties.PolicyDocument).includes('reviewQueue'));
+    expect(readers).toEqual([policy]);
   });
 });
 
@@ -463,10 +507,11 @@ describe('ActivityStatsStack (staging)', () => {
 
   test('has the same API, functions and limits as prod', () => {
     const routes = Object.values(staging.findResources('AWS::ApiGatewayV2::Route'));
-    expect(routes).toHaveLength(8);
+    expect(routes).toHaveLength(9);
     for (const route of routes) expect(route.Properties.AuthorizationType).toBe('JWT');
+    staging.resourceCountIs('AWS::ApiGatewayV2::Authorizer', 2);
     const functions = staging.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } });
-    expect(Object.keys(functions)).toHaveLength(7);
+    expect(Object.keys(functions)).toHaveLength(8);
     staging.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
       DefaultRouteSettings: { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
     });

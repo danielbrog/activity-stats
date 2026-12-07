@@ -15,8 +15,8 @@ goes into the APK. The full data model and rules are in
 | Segments | DynamoDB `userId` + `sk` | Each rider's own; two more tables are reserved for verified public segments |
 | Usage counts | DynamoDB `userId` + `period` | For the limits below; rows delete themselves after two weeks |
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
-| API | API Gateway HTTP API | Every route needs a Cognito token; throttled to 20 requests/s |
-| Logic | 7 Lambda functions | Node 22 on ARM |
+| API | API Gateway HTTP API | Every route needs a Cognito token (admin routes an admin one); throttled to 20 requests/s |
+| Logic | 8 Lambda functions | Node 22 on ARM |
 | Admin site | Private S3 bucket behind CloudFront | Pages from [`admin-site/`](admin-site), for reviewing segments (sign-in only so far) |
 
 ## API
@@ -31,6 +31,11 @@ goes into the APK. The full data model and rules are in
 | `GET /segments?since=&cursor=` | Segments saved after `since`, 100 per page |
 | `POST /segments/{id}/submit` | Puts a segment in the review queue (`404` if missing or deleted, `409` if public; a repeat is a harmless `200`) |
 | `POST /segments/{id}/withdraw` | Takes a waiting segment out of the queue (`409` if it isn't waiting; a repeat is a harmless `200`) |
+| `GET /admin/reviews?cursor=` | Admins only: segments waiting for review across riders, oldest first, 25 per page |
+
+**Admin routes** never answer `403` and use `404` only for "no such route": the admin site's
+CloudFront replaces both with its own error page. Outcomes use `401`, `400`, `409`, `410` and
+`422`.
 
 **Two clocks.** `updatedAt` comes from the phone and decides which copy is newer. `syncedAt` is
 stamped by the server on every save, and is what "changed since" compares, so a phone with a
@@ -51,6 +56,11 @@ from API Gateway's own rate limit, and nothing is stored.
 ## Security and alerts
 
 - The user id comes only from the verified token (`sub`), never from the URL or body.
+- Admin routes (`/admin/...`) have their own authorizer, which accepts only tokens the admin
+  pool issued to the `AdminWeb` client. A rider token gets `401` there before any Lambda runs,
+  and an admin token gets `401` on the rider routes. In the stack, `adminRoute()` is the only way
+  to add an `/admin` path (`route()` refuses one), and a stack test checks every route's
+  authorizer.
 - The bucket blocks public access, is encrypted and refuses plain HTTP; the app only reaches it
   through the API.
 - Each function's role allows only what it needs (stack tests check this). The exception is
@@ -98,6 +108,11 @@ the authenticator app.
 - Removing an admin: `admin-disable-user` or `admin-delete-user`. Their current access token
   still works until it expires, up to an hour.
 - Lost authenticator: delete the account and create it again (it gets a new user id).
+- Trying an admin route by hand: sign in on the admin site, open the browser console and copy
+  the access token (not the ID token) from `sessionStorage` (`signIn.tokens`). Never paste it into
+  a file or a chat; it expires within an hour. Then
+  `curl -H "Authorization: Bearer <token>" <ApiUrl>/admin/reviews` gives `200` with
+  `{ items, nextCursor }`; no token, or the same token on `<ApiUrl>/segments`, gives `401`.
 - Before the first deploy to each stage, check its admin sign-in prefix is free (prefixes are
   unique per region across all of AWS):
   `aws cognito-idp describe-user-pool-domain --domain <prefix> --region us-east-2 --profile <profile>`
