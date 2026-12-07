@@ -17,7 +17,7 @@ goes into the APK. The full data model and rules are in
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
 | API | API Gateway HTTP API | Every route needs a Cognito token; throttled to 20 requests/s |
 | Logic | 7 Lambda functions | Node 22 on ARM |
-| Admin site | Private S3 bucket behind CloudFront | Pages from [`admin-site/`](admin-site), for reviewing segments (a placeholder for now) |
+| Admin site | Private S3 bucket behind CloudFront | Pages from [`admin-site/`](admin-site), for reviewing segments (sign-in only so far) |
 
 ## API
 
@@ -67,6 +67,10 @@ from API Gateway's own rate limit, and nothing is stored.
   client (`AdminWeb`) uses the code flow only, no password sign-in, and codes only ever return
   to the site's exact HTTPS address (no localhost in any stage). The site's
   Content-Security-Policy lets pages fetch only from the site and the admin sign-in host.
+  The page signs in with PKCE and keeps only the ID and access tokens, in `sessionStorage`
+  (gone when the tab closes); the refresh token is thrown away, so after an hour the page asks
+  you to sign in again (the hosted page may still remember you; Sign out makes it forget). It makes no API calls yet. Sign out ends the hosted page's session but doesn't cancel
+  tokens already issued, which stay valid for up to an hour.
   On the default `*.cloudfront.net` address CloudFront can't refuse TLS older than 1.2 (that
   needs a custom domain); browsers use TLS 1.3 anyway.
 - In prod, each function has an error alarm, the API has a 5xx alarm, and a $5 monthly budget
