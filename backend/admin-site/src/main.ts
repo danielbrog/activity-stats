@@ -3,10 +3,10 @@ import {
   CallbackError,
   decodeJwtPayload,
   isCallback,
-  isExpired,
   logoutUrl,
-  parseCallback,
+  Pending,
   pkceChallenge,
+  planStart,
   randomBase64Url,
   SiteConfig,
   tokenRequestBody,
@@ -29,11 +29,6 @@ const MESSAGES: Record<CallbackError | 'token' | 'signIn', string> = {
   signIn: "Couldn't start signing in.",
 };
 const CONFIG_MESSAGE = "Couldn't load the site's settings. Reload the page.";
-
-interface Pending {
-  state: string;
-  verifier: string;
-}
 
 const isString = (value: unknown): value is string => typeof value === 'string';
 
@@ -144,23 +139,26 @@ async function start(app: HTMLElement): Promise<void> {
     return;
   }
 
-  const result = parseCallback(query, pending?.state ?? null);
-  if (result.kind === 'error') return showSignedOut(app, config, MESSAGES[result.error]);
-  if (result.kind === 'code' && pending) {
-    app.replaceChildren(el('p', 'Signing in…'));
-    try {
-      sessionStorage.setItem(TOKENS_KEY, JSON.stringify(await swapCode(config, result.code, pending.verifier)));
-    } catch {
-      return showSignedOut(app, config, MESSAGES.token);
+  const plan = planStart(query, pending, readTokens(), Date.now());
+  switch (plan.kind) {
+    case 'error':
+      return showSignedOut(app, config, MESSAGES[plan.error]);
+    case 'swap': {
+      app.replaceChildren(el('p', 'Signing in…'));
+      let tokens: Tokens;
+      try {
+        tokens = await swapCode(config, plan.code, plan.verifier);
+        sessionStorage.setItem(TOKENS_KEY, JSON.stringify(tokens));
+      } catch {
+        return showSignedOut(app, config, MESSAGES.token);
+      }
+      return showSignedIn(app, config, tokens);
     }
-  }
-
-  const tokens = readTokens();
-  if (tokens && !isExpired(tokens.expiresAt, Date.now())) {
-    showSignedIn(app, config, tokens);
-  } else {
-    sessionStorage.removeItem(TOKENS_KEY);
-    showSignedOut(app, config);
+    case 'signed-in':
+      return showSignedIn(app, config, plan.tokens);
+    case 'signed-out':
+      sessionStorage.removeItem(TOKENS_KEY);
+      return showSignedOut(app, config);
   }
 }
 

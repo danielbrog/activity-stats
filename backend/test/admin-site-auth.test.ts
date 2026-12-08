@@ -7,6 +7,7 @@ import {
   logoutUrl,
   parseCallback,
   pkceChallenge,
+  planStart,
   randomBase64Url,
   SiteConfig,
   tokenRequestBody,
@@ -172,5 +173,37 @@ describe('isExpired', () => {
     expect(isExpired(expiresAt, expiresAt - EXPIRY_LEEWAY_MS - 1)).toBe(false);
     expect(isExpired(expiresAt, expiresAt - EXPIRY_LEEWAY_MS)).toBe(true);
     expect(isExpired(expiresAt, expiresAt + 1)).toBe(true);
+  });
+});
+
+describe('planStart', () => {
+  const NOW = 1_000_000;
+  const pending = { state: 'st', verifier: 'ver' };
+  const valid = { idToken: 'id', accessToken: 'acc', expiresAt: NOW + 10 * 60_000 };
+  const expired = { ...valid, expiresAt: NOW };
+
+  test('a reply from the hosted page with its pending sign-in swaps the code', () => {
+    expect(planStart('?code=c1&state=st', pending, null, NOW)).toEqual({ kind: 'swap', code: 'c1', verifier: 'ver' });
+  });
+
+  // parseCallback's own tests cover every kind of failed reply.
+  test('a failed reply is an error', () => {
+    expect(planStart('?code=c1&state=other', pending, null, NOW)).toEqual({ kind: 'error', error: 'bad_state' });
+  });
+
+  test('without a reply, stored tokens decide', () => {
+    expect(planStart('', null, valid, NOW)).toEqual({ kind: 'signed-in', tokens: valid });
+    expect(planStart('', null, expired, NOW)).toEqual({ kind: 'signed-out' });
+    expect(planStart('', null, null, NOW)).toEqual({ kind: 'signed-out' });
+  });
+
+  test('another query ignores a pending sign-in', () => {
+    expect(planStart('?utm_source=x', pending, null, NOW)).toEqual({ kind: 'signed-out' });
+    expect(planStart('?utm_source=x', pending, valid, NOW)).toEqual({ kind: 'signed-in', tokens: valid });
+  });
+
+  // Current behaviour, not a promise: the reply's error is shown, and the tokens stay stored.
+  test('a failed reply is shown even when valid tokens are stored', () => {
+    expect(planStart('?code=c1&state=other', pending, valid, NOW)).toEqual({ kind: 'error', error: 'bad_state' });
   });
 });

@@ -16,15 +16,18 @@ import { ApiEvent, ApiResult, decodeCursor, encodeCursor, requireEnv, userIdOf }
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const TABLE = requireEnv('SEGMENTS_TABLE_NAME');
 
-/** Reviews per page. A path can be 50 KB, so 25 stays far below the 6 MB reply limit. */
+/** Reviews per page; also bounds the segment reads one page makes at once. */
 export const PAGE_SIZE = 25;
 const INDEX = 'reviewQueue';
 const SUBMITTED = 'SUBMITTED';
 
-/** What an admin gets of each waiting segment: an allow-list, like the rider listing's. */
-const SEGMENT_FIELDS = ['name', 'path', 'distanceMeters', 'sport', 'createdAt', 'updatedAt', 'deletedAt'] as const;
+/**
+ * What an admin gets of each waiting segment: an allow-list, like the rider listing's. No
+ * `path`: a review is about the name and possible duplicates, and a path can be 50 KB.
+ */
+const SEGMENT_FIELDS = ['name', 'distanceMeters', 'sport', 'createdAt', 'updatedAt', 'deletedAt'] as const;
 
-/** Every admin reply: rider paths and ids are never kept by a browser or a proxy. */
+/** Every admin reply: rider names and ids are never kept by a browser or a proxy. */
 const adminJson = (statusCode: number, body: unknown): ApiResult => ({
   statusCode,
   headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },

@@ -25,6 +25,12 @@ export interface Tokens {
 /** Why a return from sign-in failed. Fixed kinds only: nothing from the URL is shown. */
 export type CallbackError = 'denied' | 'no_code' | 'bad_state' | 'no_stored_state';
 
+/** A sign-in started before leaving for the hosted page: kept for this tab until it returns. */
+export interface Pending {
+  state: string;
+  verifier: string;
+}
+
 export type Callback =
   | { kind: 'none' }
   | { kind: 'code'; code: string }
@@ -142,4 +148,27 @@ export function decodeJwtPayload(jwt: string): Record<string, unknown> {
 
 export function isExpired(expiresAt: number, nowMs: number): boolean {
   return nowMs >= expiresAt - EXPIRY_LEEWAY_MS;
+}
+
+/** What the page does when it opens. */
+export type StartPlan =
+  | { kind: 'error'; error: CallbackError }
+  | { kind: 'swap'; code: string; verifier: string }
+  | { kind: 'signed-in'; tokens: Tokens }
+  | { kind: 'signed-out' };
+
+/**
+ * Decides what the page does when it opens. `pending` is the sign-in taken out of storage, which
+ * the page does only for a reply from the hosted page (see isCallback), so another query never
+ * spends it. `tokens` are the stored ones, if any.
+ *
+ * A reply from the hosted page is dealt with first: its error is shown even when valid tokens
+ * are stored (they stay stored).
+ */
+export function planStart(query: string, pending: Pending | null, tokens: Tokens | null, nowMs: number): StartPlan {
+  const callback = parseCallback(query, pending?.state ?? null);
+  if (callback.kind === 'error') return { kind: 'error', error: callback.error };
+  // A code can only come with a pending sign-in: parseCallback refuses one without its state.
+  if (callback.kind === 'code' && pending) return { kind: 'swap', code: callback.code, verifier: pending.verifier };
+  return tokens && !isExpired(tokens.expiresAt, nowMs) ? { kind: 'signed-in', tokens } : { kind: 'signed-out' };
 }
