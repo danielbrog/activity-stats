@@ -67,11 +67,15 @@ export function failureOfStatus(status: number): QueueFailure {
 // overrides, zero-width ones) go, so a name can't reorder or fake the text around it.
 const BREAKS = /[\t\n\v\f\r\p{Zl}\p{Zp}]+/gu;
 const HIDDEN = /[\p{Cc}\p{Cf}]/gu;
+// Latin, Vietnamese and most scripts need at most two or three marks in a row; longer runs
+// (stacked "Zalgo" text) are cut to three. This can trim rare Tibetan or fully pointed Hebrew.
+const STACKED_MARKS = /(\p{M}{3})\p{M}+/gu;
 
 /** Rider text cleaned for display and cut to `max` characters, or null if nothing is left. */
 export function cleanText(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null;
-  const chars = [...value.replace(BREAKS, ' ').replace(HIDDEN, '').trim()];
+  const cleaned = value.replace(BREAKS, ' ').replace(HIDDEN, '').replace(STACKED_MARKS, '$1');
+  const chars = [...cleaned.trim()];
   if (chars.length === 0) return null;
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('');
 }
@@ -154,6 +158,24 @@ export interface PageResponse {
   json(): Promise<unknown>;
 }
 
+/** What a page request is sent with: never a cookie, never a cached copy, never a redirect. */
+export interface SendInit {
+  headers: Record<string, string>;
+  signal: AbortSignal;
+  cache: 'no-store';
+  credentials: 'omit';
+  redirect: 'error';
+}
+
+/** The page's request function (the browser's own one fits this type). */
+export type Send = (url: string, init: SendInit) => Promise<PageResponse>;
+
+/** loadQueue's page reader, made from the page's request function. */
+export function fetchPageWith(send: Send): (request: PageRequest) => Promise<PageResponse> {
+  return ({ url, headers, signal }) =>
+    send(url, { headers, signal, cache: 'no-store', credentials: 'omit', redirect: 'error' });
+}
+
 export type QueueResult =
   | { ok: true; items: QueueItem[]; skipped: number; truncated: boolean }
   | { ok: false; failure: QueueFailure };
@@ -209,11 +231,28 @@ export async function loadQueue(options: {
  * The heading and notes over the table. A load cut short by the page cap never says the queue
  * is empty, and neither does one that left items out.
  */
-export function queueSummary(count: number, truncated: boolean, skipped: number): { heading: string; notes: string[] } {
+export function queueSummary(
+  count: number,
+  truncated: boolean,
+  skipped: number,
+): { heading: string; notes: string[]; showTable: boolean } {
   const notes: string[] = [];
   if (count === 0 && truncated) notes.push('More are waiting; none loaded yet. Refresh.');
   else if (count === 0 && skipped === 0) notes.push('Nothing is waiting for review.');
   if (skipped > 0) notes.push(`${skipped} ${skipped === 1 ? 'segment' : 'segments'} waiting couldn't be shown.`);
   const heading = truncated && count > 0 ? `First ${count} waiting (more exist)` : `Waiting for review (${count})`;
-  return { heading, notes };
+  return { heading, notes, showTable: count > 0 };
+}
+
+/** The table's columns. The first RIDER_TEXT_COLUMNS hold rider text. */
+export const COLUMNS = ['Name', 'Sport', 'Distance', 'Submitted (UTC)', 'Notes'] as const;
+export const RIDER_TEXT_COLUMNS = 2;
+
+export function flagsText(item: QueueItem): string {
+  return [item.deleted ? 'Deleted' : '', item.possibleDuplicate ? 'Possible duplicate' : ''].filter(Boolean).join(', ');
+}
+
+/** One row's cell texts, in COLUMNS order. */
+export function rowCells(item: QueueItem): string[] {
+  return [item.name, item.sport, item.distance, item.submitted, flagsText(item)];
 }
