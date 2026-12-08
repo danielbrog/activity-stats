@@ -195,9 +195,10 @@ waiting for a decision across all riders, oldest submission first, 25 a page. It
 `reviewQueue` index, drops entries that are visibly no longer waiting (the index lags the table
 a little), then reads each segment item fresh (a consistent read), so `updatedAt` is current.
 
-- Each item: `userId, segmentId, name, path, distanceMeters, sport, createdAt, updatedAt,
-  deletedAt, submittedAt`, and `possibleDuplicateOf` when set. Nothing else: no table keys,
-  `queue`, `status`, `syncedAt` or `decidedBy`.
+- Each item: `userId, segmentId, name, distanceMeters, sport, createdAt, updatedAt, deletedAt,
+  submittedAt`, and `possibleDuplicateOf` when set. Nothing else: no table keys, `queue`,
+  `status`, `syncedAt` or `decidedBy`, and no `path` (a review checks the name and possible
+  duplicates, and a path can be 50 KB).
 - `userId` (the rider's `sub`) is there so an approve or reject can name the segment. It
   appears only in admin replies, never in rider replies or tile rows.
 - A segment deleted while waiting is listed with `deletedAt` set; a review whose segment item is

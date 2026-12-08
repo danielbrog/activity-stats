@@ -93,9 +93,9 @@ describe('admin site build', () => {
   });
 });
 
-test('the sign-in logic touches no page globals, so jest tests what ships', () => {
-  const auth = fs.readFileSync(path.join(ADMIN_SITE_DIR, 'src', 'auth.ts'), 'utf8');
-  expect(auth.match(/\b(window|document|sessionStorage|localStorage|location|history|navigator)\b/g)).toBeNull();
+test.each(['auth.ts', 'queue.ts'])('%s touches no page globals, so jest tests what ships', (file) => {
+  const source = fs.readFileSync(path.join(ADMIN_SITE_DIR, 'src', file), 'utf8');
+  expect(source.match(/\b(window|document|sessionStorage|localStorage|location|history|navigator|fetch)\b/g)).toBeNull();
 });
 
 describe('admin site deployment with real bundling', () => {

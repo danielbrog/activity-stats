@@ -58,11 +58,12 @@ describe('GET /admin/reviews', () => {
       Key: { userId: RIDER, sk: `SEG#${SEGMENT_ID}` },
       ConsistentRead: true,
     });
-    // Only the listed fields: no table keys, queue marker, status, syncedAt or admin-only fields.
+    // Only the listed fields: no table keys, queue marker, status, syncedAt, admin-only fields
+    // or path (the segment has one; the reply never carries it).
     expect(body(result)).toEqual({
       items: [
         {
-          userId: RIDER, segmentId: SEGMENT_ID, name: 'Bayview climb', path: '_p~iF~ps|U', distanceMeters: 1_240,
+          userId: RIDER, segmentId: SEGMENT_ID, name: 'Bayview climb', distanceMeters: 1_240,
           sport: 'ride', createdAt: 1, updatedAt: 2, deletedAt: null, submittedAt: 1_794_070_000_000, possibleDuplicateOf: 'v-1',
         },
       ],
