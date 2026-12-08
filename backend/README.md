@@ -33,9 +33,10 @@ goes into the APK. The full data model and rules are in
 | `POST /segments/{id}/withdraw` | Takes a waiting segment out of the queue (`409` if it isn't waiting; a repeat is a harmless `200`) |
 | `GET /admin/reviews?cursor=` | Admins only: segments waiting for review across riders, oldest first, 25 per page |
 
-**Admin routes** never answer `403` and use `404` only for "no such route": the admin site's
-CloudFront replaces both with its own error page. Outcomes use `401`, `400`, `409`, `410` and
-`422`.
+**Admin routes** are also reached at `<AdminSiteUrl>/admin/...`: the admin site's CloudFront
+passes them to the API, so its page calls them on its own address, with no CORS. They never
+answer `403` and use `404` only for "no such route", because that CloudFront replaces both with
+its own error page. Outcomes use `401`, `400`, `409`, `410` and `422`.
 
 **Two clocks.** `updatedAt` comes from the phone and decides which copy is newer. `syncedAt` is
 stamped by the server on every save, and is what "changed since" compares, so a phone with a
@@ -60,7 +61,8 @@ from API Gateway's own rate limit, and nothing is stored.
   pool issued to the `AdminWeb` client. A rider token gets `401` there before any Lambda runs,
   and an admin token gets `401` on the rider routes. In the stack, `adminRoute()` is the only way
   to add an `/admin` path (`route()` refuses one), and a stack test checks every route's
-  authorizer.
+  authorizer. That authorizer is the gate: the admin site's `/admin/*` path is only a
+  convenience, and the API's own address keeps working.
 - The bucket blocks public access, is encrypted and refuses plain HTTP; the app only reaches it
   through the API.
 - Each function's role allows only what it needs (stack tests check this). The exception is
@@ -76,7 +78,11 @@ from API Gateway's own rate limit, and nothing is stored.
   Admins sign in to a separate pool, so a rider account can't sign in there at all. Its
   client (`AdminWeb`) uses the code flow only, no password sign-in, and codes only ever return
   to the site's exact HTTPS address (no localhost in any stage). The site's
-  Content-Security-Policy lets pages fetch only from the site and the admin sign-in host.
+  Content-Security-Policy lets pages fetch only from the site (the API's admin routes included,
+  under `/admin/*`) and the admin sign-in host. That path forwards the browser's headers (except
+  `Host`) and query string, but no cookies, and refuses plain HTTP. It caches nothing except the
+  "no such route" `404` (10 seconds, the same for everyone), and never keeps any other API error
+  to serve to another call.
   The page signs in with PKCE and keeps only the ID and access tokens, in `sessionStorage`
   (gone when the tab closes); the refresh token is thrown away, so after an hour the page asks
   you to sign in again (the hosted page may still remember you; Sign out makes it forget). It makes no API calls yet. Sign out ends the hosted page's session but doesn't cancel
@@ -113,6 +119,9 @@ the authenticator app.
   a file or a chat; it expires within an hour. Then
   `curl -H "Authorization: Bearer <token>" <ApiUrl>/admin/reviews` gives `200` with
   `{ items, nextCursor }`; no token, or the same token on `<ApiUrl>/segments`, gives `401`.
+  Through the site, in the same console:
+  `fetch('/admin/reviews', { headers: { Authorization: 'Bearer ' + JSON.parse(sessionStorage.getItem('signIn.tokens')).accessToken } })`
+  gives `200`; without the header `401`; `fetch('/admin/x')` the `404` error page.
 - Before the first deploy to each stage, check its admin sign-in prefix is free (prefixes are
   unique per region across all of AWS):
   `aws cognito-idp describe-user-pool-domain --domain <prefix> --region us-east-2 --profile <profile>`

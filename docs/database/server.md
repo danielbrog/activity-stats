@@ -187,6 +187,9 @@ Review item (fields in [segments.md](segments.md#server-dynamodb)): `status`, `s
 
 ### The admin review queue
 
+The admin site calls these routes on its own address (its CloudFront passes `/admin/*` to the
+API), so there is no CORS; the API's own address works too.
+
 `GET /admin/reviews?cursor=<cursor>` (`AdminReviews`, admin tokens only) lists the reviews
 waiting for a decision across all riders, oldest submission first, 25 a page. It queries the
 `reviewQueue` index, drops entries that are visibly no longer waiting (the index lags the table
