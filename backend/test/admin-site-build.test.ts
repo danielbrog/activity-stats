@@ -109,6 +109,7 @@ describe('admin site deployment with real bundling', () => {
       new AdminSite(stack, 'AdminSite', {
         userPool: new cognito.UserPool(stack, 'Pool'),
         signInUrl: 'https://sign-in.example',
+        apiDomainName: 'api.example',
       });
       app.synth();
       const staged = fs

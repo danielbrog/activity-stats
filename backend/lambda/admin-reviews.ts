@@ -9,8 +9,8 @@ import { ApiEvent, ApiResult, decodeCursor, encodeCursor, requireEnv, userIdOf }
  * client, never a rider's.
  *
  * Status codes: 401, 400, 409, 410 and 422 for outcomes; 404 only for "no such route"; never
- * 403. Once the admin site's CloudFront forwards `/admin/*` (a later slice), it will replace
- * every 403 and 404 with its own error page, so the page decides by status alone.
+ * 403. The admin site's CloudFront, which passes `/admin/*` here, replaces every 403 and 404
+ * with its own error page, so the page decides by status alone.
  */
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));

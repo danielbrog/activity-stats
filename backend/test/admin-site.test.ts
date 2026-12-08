@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
+import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import { adminSiteCsp } from '../lib/admin-site';
 import { ActivityStatsStack } from '../lib/activity-stats-stack';
 import { STAGES } from '../lib/stage';
@@ -62,12 +63,64 @@ describe('AdminSite', () => {
     }
   });
 
-  test('the origin reads through Origin Access Control, not the legacy identity', () => {
+  test('the files origin reads through Origin Access Control, not the legacy identity', () => {
     const oac = findSingleResource('AWS::CloudFront::OriginAccessControl');
     const origins = findSingleResource('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig.Origins;
-    expect(origins).toHaveLength(1);
-    expect(origins[0].OriginAccessControlId).toEqual({ 'Fn::GetAtt': [oac.id, 'Id'] });
-    expect(origins[0].S3OriginConfig.OriginAccessIdentity).toBe('');
+    expect(origins).toHaveLength(2);
+    const files = origins.filter((o: { S3OriginConfig?: unknown }) => o.S3OriginConfig);
+    expect(files).toHaveLength(1);
+    expect(files[0].OriginAccessControlId).toEqual({ 'Fn::GetAtt': [oac.id, 'Id'] });
+    expect(files[0].S3OriginConfig.OriginAccessIdentity).toBe('');
+  });
+
+  describe('/admin/* goes to the API', () => {
+    const config = () => findSingleResource('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig;
+    const behavior = () => {
+      const behaviors = config().CacheBehaviors;
+      expect(behaviors).toHaveLength(1);
+      return behaviors[0];
+    };
+
+    test('on the API origin, HTTPS and TLS 1.2 only', () => {
+      const b = behavior();
+      expect(b.PathPattern).toBe('/admin/*');
+      const origin = config().Origins.find((o: { Id: string }) => o.Id === b.TargetOriginId);
+      const apiId = findSingleResource('AWS::ApiGatewayV2::Api').id;
+      expect(origin.DomainName).toEqual({ 'Fn::Join': ['', [{ Ref: apiId }, '.execute-api.us-east-2.', { Ref: 'AWS::URLSuffix' }]] });
+      expect(origin.CustomOriginConfig).toMatchObject({ OriginProtocolPolicy: 'https-only', OriginSSLProtocols: ['TLSv1.2'] });
+      expect(origin.OriginAccessControlId).toBeUndefined();
+      // That address must stay on: turning it off would make every /admin/* call through the site fail.
+      expect(findSingleResource('AWS::ApiGatewayV2::Api').resource.Properties.DisableExecuteApiEndpoint).not.toBe(true);
+    });
+
+    test('refuses plain HTTP, only reads, caches nothing, and keeps the security headers', () => {
+      const b = behavior();
+      expect(b.ViewerProtocolPolicy).toBe('https-only');
+      expect(b.AllowedMethods).toEqual(['GET', 'HEAD']);
+      expect(b.CachePolicyId).toBe(cloudfront.CachePolicy.CACHING_DISABLED.cachePolicyId);
+      expect(b.OriginRequestPolicyId).toEqual({ Ref: findSingleResource('AWS::CloudFront::OriginRequestPolicy').id });
+      expect(b.ResponseHeadersPolicyId).toEqual(config().DefaultCacheBehavior.ResponseHeadersPolicyId);
+    });
+
+    test('passes on every header but Host (so Authorization arrives), the query string, and no cookies', () => {
+      const policy = findSingleResource('AWS::CloudFront::OriginRequestPolicy').resource.Properties.OriginRequestPolicyConfig;
+      expect(policy.HeadersConfig).toEqual({ HeaderBehavior: 'allExcept', Headers: ['Host'] });
+      expect(policy.QueryStringsConfig).toEqual({ QueryStringBehavior: 'all' });
+      expect(policy.CookiesConfig).toEqual({ CookieBehavior: 'none' });
+    });
+
+    test('API errors are never kept and served to other calls', () => {
+      for (const status of [400, 405, 414, 416, 500, 501, 502, 503, 504]) {
+        expect(config().CustomErrorResponses).toContainEqual({ ErrorCode: status, ErrorCachingMinTTL: 0 });
+      }
+    });
+
+    test('only 403 and 404 become the error page: the admin outcome statuses reach the page untouched', () => {
+      const responses = config().CustomErrorResponses as { ErrorCode: number; ResponsePagePath?: string }[];
+      expect(responses.filter((r) => r.ResponsePagePath).map((r) => r.ErrorCode).sort()).toEqual([403, 404]);
+      const codes = responses.map((r) => r.ErrorCode);
+      for (const outcome of [401, 409, 410, 422]) expect(codes).not.toContain(outcome);
+    });
   });
 
   test('in prod the site bucket is deleted with the stack but the track bucket is kept', () => {
@@ -78,7 +131,7 @@ describe('AdminSite', () => {
     expect(policyOf('AdminSiteFiles')).toBe('Delete');
   });
 
-  test('the distribution is the cheapest kind, HTTPS only, without WAF, and hides S3 errors', () => {
+  test('the distribution is the cheapest kind, without WAF, and maps 403 and 404 to our error page', () => {
     const config = findSingleResource('AWS::CloudFront::Distribution').resource.Properties.DistributionConfig;
     expect(config.PriceClass).toBe('PriceClass_100');
     // Cost guards: WAF bills per hour and per rule, and access logs fill a bucket.

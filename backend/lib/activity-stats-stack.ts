@@ -265,6 +265,8 @@ export class ActivityStatsStack extends Stack {
     const authorizer = new HttpUserPoolAuthorizer('CognitoAuthorizer', userPool, {
       userPoolClients: [appClient],
     });
+    // Keep its default execute-api address enabled: the app uses it, and so does the admin
+    // site's CloudFront for /admin/* (lib/admin-site.ts).
     const api = new apigw.HttpApi(this, 'Api', {
       description: 'Activity Stats sync API',
       defaultAuthorizer: authorizer,
@@ -328,7 +330,11 @@ export class ActivityStatsStack extends Stack {
     });
 
     // --- Admin site ---
-    const adminSite = new AdminSite(this, 'AdminSite', { userPool: adminPool, signInUrl: adminDomain.baseUrl() });
+    const adminSite = new AdminSite(this, 'AdminSite', {
+      userPool: adminPool,
+      signInUrl: adminDomain.baseUrl(),
+      apiDomainName: `${api.apiId}.execute-api.${this.region}.${this.urlSuffix}`,
+    });
 
     // --- Admin routes ---
     // Their own authorizer: only tokens the admin pool issued to the AdminWeb client. A rider
