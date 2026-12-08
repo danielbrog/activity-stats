@@ -13,7 +13,8 @@ import {
   Tokens,
   tokensFromResponse,
 } from './auth';
-import { el } from './el';
+import { button, el } from './el';
+import { showQueue } from './queue-view';
 
 // Only sessionStorage (this tab, gone when it closes), never storage that outlives the tab.
 // Nothing is logged. A build test enforces both.
@@ -81,13 +82,6 @@ async function swapCode(config: SiteConfig, code: string, verifier: string): Pro
   return tokensFromResponse(await response.json(), Date.now());
 }
 
-function button(text: string, onClick: (node: HTMLButtonElement) => void): HTMLButtonElement {
-  const node = el('button', text);
-  node.type = 'button';
-  node.addEventListener('click', () => onClick(node));
-  return node;
-}
-
 async function signIn(config: SiteConfig): Promise<void> {
   const pending: Pending = { state: randomBase64Url(), verifier: randomBase64Url() };
   const challenge = await pkceChallenge(pending.verifier);
@@ -120,7 +114,13 @@ function showSignedIn(app: HTMLElement, config: SiteConfig, tokens: Tokens): voi
   } catch {
     // Display only: keep the fallback.
   }
-  app.replaceChildren(el('p', `Signed in as ${email}`), button('Sign out', () => signOut(config)));
+  showQueue(app, tokens, email, {
+    signOut: () => signOut(config),
+    expired: (message) => {
+      sessionStorage.removeItem(TOKENS_KEY);
+      showSignedOut(app, config, message);
+    },
+  });
 }
 
 async function start(app: HTMLElement): Promise<void> {

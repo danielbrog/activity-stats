@@ -19,7 +19,7 @@ const FORBIDDEN = [
   /\bsrcdoc\b/,
   /\bcreateContextualFragment\b/,
   /\bDOMParser\b/,
-  /\bsetAttribute\(\s*['"`]on/i,
+  /\bsetAttribute(NS|Node)?\b/, // set properties (className, scope, title) instead
   /\bset(Timeout|Interval)\(\s*['"`]/,
   /\b(set|parse)HTMLUnsafe\b/,
   /\bFunction\s*\(/,
@@ -39,8 +39,8 @@ describe('admin site build', () => {
   beforeAll(() => buildAdminSite(out));
   afterAll(() => fs.rmSync(out, { recursive: true, force: true }));
 
-  test('makes one script plus the static pages, and nothing else', () => {
-    expect(fs.readdirSync(out).sort()).toEqual(['app.js', 'error.html', 'index.html']);
+  test('makes one script plus the static pages and stylesheet, and nothing else', () => {
+    expect(fs.readdirSync(out).sort()).toEqual(['app.js', 'error.html', 'index.html', 'style.css']);
     // config.json comes from the deployment itself, per stage; a copy here would be overwritten.
     expect(fs.readFileSync(path.join(out, 'app.js'), 'utf8')).toContain('Sign in');
   });
@@ -98,6 +98,26 @@ test.each(['auth.ts', 'queue.ts'])('%s touches no page globals, so jest tests wh
   expect(source.match(/\b(window|document|sessionStorage|localStorage|location|history|navigator|fetch)\b/g)).toBeNull();
 });
 
+test('only el.ts makes elements, so all text goes in through textContent', () => {
+  const makers = fs
+    .readdirSync(path.join(ADMIN_SITE_DIR, 'src'), { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && fs.readFileSync(path.join(e.parentPath, e.name), 'utf8').includes('createElement'))
+    .map((e) => e.name);
+  expect(makers).toEqual(['el.ts']);
+});
+
+test('the stylesheet stays on the site and keeps rider text in its box', () => {
+  const css = fs.readFileSync(path.join(ADMIN_SITE_DIR, 'public', 'style.css'), 'utf8');
+  expect(css).not.toMatch(/@import|url\(/i);
+  // `anywhere` would let columns shrink to one letter, and the height cap would then cut names.
+  expect(css).not.toContain('overflow-wrap: anywhere');
+  for (const rule of ['overflow-wrap: break-word', 'unicode-bidi: plaintext', 'min-width: 12em', 'color-scheme']) {
+    expect(css).toContain(rule);
+  }
+  const index = fs.readFileSync(path.join(ADMIN_SITE_DIR, 'public', 'index.html'), 'utf8');
+  expect(index).toContain('<link rel="stylesheet" href="/style.css">');
+});
+
 describe('admin site deployment with real bundling', () => {
   // The stack tests skip bundling to stay fast, so this runs the real path once: CDK calls
   // the local build during synth, never Docker.
@@ -118,7 +138,7 @@ describe('admin site deployment with real bundling', () => {
         .map((d) => path.join(outdir, d))
         .filter((d) => fs.statSync(d).isDirectory() && fs.existsSync(path.join(d, 'app.js')));
       expect(staged).toHaveLength(1);
-      expect(fs.readdirSync(staged[0]).sort()).toEqual(['app.js', 'error.html', 'index.html']);
+      expect(fs.readdirSync(staged[0]).sort()).toEqual(['app.js', 'error.html', 'index.html', 'style.css']);
     } finally {
       fs.rmSync(outdir, { recursive: true, force: true });
     }

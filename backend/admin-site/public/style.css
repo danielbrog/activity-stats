@@ -1,0 +1,44 @@
+/* The admin site's only stylesheet. Same origin only (CSP style-src 'self'): no imports, no outside files. */
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 1rem;
+}
+
+button {
+  margin-right: 0.5rem;
+}
+
+/* The table scrolls sideways in its own box on a phone, instead of squeezing the names. */
+.scroll {
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  border: 1px solid GrayText;
+  padding: 0.3rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+th:first-child,
+td:first-child {
+  min-width: 12em;
+}
+
+/* Rider text: wraps between words first, takes its direction from its own first letter, and can't grow over other rows. */
+.cell {
+  overflow-wrap: break-word;
+  unicode-bidi: plaintext;
+  max-height: 6em;
+  overflow: hidden;
+}

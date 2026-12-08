@@ -17,7 +17,7 @@ goes into the APK. The full data model and rules are in
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
 | API | API Gateway HTTP API | Every route needs a Cognito token (admin routes an admin one); throttled to 20 requests/s |
 | Logic | 8 Lambda functions | Node 22 on ARM |
-| Admin site | Private S3 bucket behind CloudFront | Pages from [`admin-site/`](admin-site), for reviewing segments (sign-in only so far) |
+| Admin site | Private S3 bucket behind CloudFront | Pages from [`admin-site/`](admin-site), for reviewing segments (sign-in and the read-only review queue) |
 
 ## API
 
@@ -85,8 +85,16 @@ from API Gateway's own rate limit, and nothing is stored.
   to serve to another call.
   The page signs in with PKCE and keeps only the ID and access tokens, in `sessionStorage`
   (gone when the tab closes); the refresh token is thrown away, so after an hour the page asks
-  you to sign in again (the hosted page may still remember you; Sign out makes it forget). It makes no API calls yet. Sign out ends the hosted page's session but doesn't cancel
-  tokens already issued, which stay valid for up to an hour.
+  you to sign in again (the hosted page may still remember you; Sign out makes it forget). Sign
+  out ends the hosted page's session but doesn't cancel tokens already issued, which stay valid
+  for up to an hour.
+  Once signed in, the page lists the segments waiting for review (name, sport, distance,
+  submitted time in UTC, flags; never the rider's id) from `/admin/reviews`, with the access
+  token as `Bearer`. It checks the token's expiry before every call, reads at most 20 pages of
+  25, gives each call 15 seconds, refuses redirects, and shows only fixed messages, never text
+  from a reply. Names are cleaned before they are shown (control and direction characters
+  removed, runs of more than three accents cut to three, long names cut), only ever go in as
+  text, and a very tall cell is clipped (hover shows the whole name).
   On the default `*.cloudfront.net` address CloudFront can't refuse TLS older than 1.2 (that
   needs a custom domain); browsers use TLS 1.3 anyway.
 - In prod, each function has an error alarm, the API has a 5xx alarm, and a $5 monthly budget
@@ -114,7 +122,8 @@ the authenticator app.
 - Removing an admin: `admin-disable-user` or `admin-delete-user`. Their current access token
   still works until it expires, up to an hour.
 - Lost authenticator: delete the account and create it again (it gets a new user id).
-- Trying an admin route by hand: sign in on the admin site, open the browser console and copy
+- Trying an admin route by hand (the site's page makes this call itself; this is for checking
+  without it): sign in on the admin site, open the browser console and copy
   the access token (not the ID token) from `sessionStorage` (`signIn.tokens`). Never paste it into
   a file or a chat; it expires within an hour. Then
   `curl -H "Authorization: Bearer <token>" <ApiUrl>/admin/reviews` gives `200` with
@@ -138,7 +147,8 @@ npm run synth        # build the CloudFormation template into cdk.out/
 ```
 
 `npm run build` type-checks both the backend and the admin site. The admin site is plain
-TypeScript in `admin-site/src` (no framework) plus static files in `admin-site/public`. Synth
+TypeScript in `admin-site/src` (no framework) plus the pages and one stylesheet in
+`admin-site/public`. Synth
 and deploy bundle it with esbuild on this machine, no Docker, into one `app.js` next to the
 pages; a build error stops the deploy. Every element goes through `el()`, which sets only
 text, and a test fails if the site's code writes raw HTML or runs text as code. When the

@@ -206,6 +206,8 @@ a little), then reads each segment item fresh (a consistent read), so `updatedAt
 - A page can be short, or even empty, while `nextCursor` is non-null: follow it until null. The
   cursor is checked field by field (`400` otherwise) and isn't tied to the caller.
 - Replies carry `cache-control: no-store`.
+- The admin site follows `nextCursor` up to 20 pages (500 reviews), then says more are waiting.
+  It shows name, sport, distance, submitted time (UTC) and flags, never `userId`.
 
 **Admin status codes.** The admin site's CloudFront replaces every `403` and `404` with its own
 error page, so admin routes use `401`, `400`, `409`, `410` and `422` for outcomes, `404` only for

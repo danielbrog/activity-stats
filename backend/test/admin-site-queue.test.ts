@@ -1,6 +1,8 @@
 import {
   cleanText,
+  COLUMNS,
   failureOfStatus,
+  fetchPageWith,
   formatDistance,
   formatSubmitted,
   loadQueue,
@@ -10,6 +12,8 @@ import {
   parseQueuePage,
   queueRequest,
   queueSummary,
+  RIDER_TEXT_COLUMNS,
+  rowCells,
   TIMEOUT_MS,
 } from '../admin-site/src/queue';
 
@@ -245,14 +249,78 @@ describe('loadQueue', () => {
 
 describe('queueSummary', () => {
   test.each([
-    [3, false, 0, 'Waiting for review (3)', []],
-    [0, false, 0, 'Waiting for review (0)', ['Nothing is waiting for review.']],
-    [0, true, 0, 'Waiting for review (0)', ['More are waiting; none loaded yet. Refresh.']],
-    [500, true, 0, 'First 500 waiting (more exist)', []],
-    [0, false, 1, 'Waiting for review (0)', ["1 segment waiting couldn't be shown."]],
-    [2, false, 3, 'Waiting for review (2)', ["3 segments waiting couldn't be shown."]],
-    [0, true, 2, 'Waiting for review (0)', ['More are waiting; none loaded yet. Refresh.', "2 segments waiting couldn't be shown."]],
-  ])('%i rows, truncated %s, %i skipped', (count, truncated, skipped, heading, notes) => {
-    expect(queueSummary(count, truncated, skipped)).toEqual({ heading, notes });
+    [3, false, 0, 'Waiting for review (3)', [], true],
+    [0, false, 0, 'Waiting for review (0)', ['Nothing is waiting for review.'], false],
+    [0, true, 0, 'Waiting for review (0)', ['More are waiting; none loaded yet. Refresh.'], false],
+    [500, true, 0, 'First 500 waiting (more exist)', [], true],
+    [0, false, 1, 'Waiting for review (0)', ["1 segment waiting couldn't be shown."], false],
+    [2, false, 3, 'Waiting for review (2)', ["3 segments waiting couldn't be shown."], true],
+    [0, true, 2, 'Waiting for review (0)', ['More are waiting; none loaded yet. Refresh.', "2 segments waiting couldn't be shown."], false],
+  ])('%i rows, truncated %s, %i skipped', (count, truncated, skipped, heading, notes, showTable) => {
+    expect(queueSummary(count, truncated, skipped)).toEqual({ heading, notes, showTable });
+  });
+});
+
+describe('table rows', () => {
+  const item = (overrides: Record<string, unknown> = {}) => parseQueuePage(page([rawItem(overrides)])).items[0];
+
+  test.each([
+    [{}, ''],
+    [{ deletedAt: 5 }, 'Deleted'],
+    [{ possibleDuplicateOf: 'v-1' }, 'Possible duplicate'],
+    [{ deletedAt: 5, possibleDuplicateOf: 'v-1' }, 'Deleted, Possible duplicate'],
+  ])('%o has notes "%s" and one cell per column', (overrides, notes) => {
+    const cells = rowCells(item(overrides));
+    expect(cells).toHaveLength(COLUMNS.length);
+    expect(cells[COLUMNS.indexOf('Notes')]).toBe(notes);
+  });
+
+  test('puts the rider text first, as plain text', () => {
+    const cells = rowCells(item({ name: '<b>x</b>', sport: 'ride' }));
+    expect(cells.slice(0, RIDER_TEXT_COLUMNS)).toEqual(['<b>x</b>', 'ride']);
+    expect(cells.slice(RIDER_TEXT_COLUMNS)).toEqual(['1.2 km', '2026-12-08 09:05', '']);
+  });
+});
+
+describe('combining marks', () => {
+  const acute = String.fromCodePoint(0x301);
+  const hook = String.fromCodePoint(0x309);
+
+  test('keeps at most three on a letter, each letter on its own', () => {
+    expect(cleanText(`a${acute.repeat(20)}b`, 60)).toBe(`a${acute.repeat(3)}b`);
+    expect(cleanText(`a${acute.repeat(3)}`, 60)).toBe(`a${acute.repeat(3)}`);
+    expect(cleanText(`a${acute.repeat(4)}b${acute.repeat(4)}`, 60)).toBe(`a${acute.repeat(3)}b${acute.repeat(3)}`);
+  });
+
+  test('a hidden character inside a run cannot split it past the cap', () => {
+    const joiner = String.fromCodePoint(0x200d);
+    expect(cleanText(`a${acute}${joiner}${acute.repeat(3)}`, 60)).toBe(`a${acute.repeat(3)}`);
+  });
+
+  test('leaves real accents alone, and the cap still counts code points', () => {
+    const vietnamese = `Đe${String.fromCodePoint(0x302)}${acute}o Ha${hook}i Va${String.fromCodePoint(0x323)}n`;
+    expect(cleanText(vietnamese, 60)).toBe(vietnamese);
+    expect(cleanText(`${'a'.repeat(58)}${acute.repeat(5)}`, 60)).toBe(`${'a'.repeat(58)}${acute}…`);
+  });
+});
+
+describe('fetchPageWith', () => {
+  const request = { url: '/admin/reviews?cursor=c1', headers: { Authorization: 'Bearer t' }, signal: new AbortController().signal };
+
+  test('sends exactly the request settings, and passes the reply through', async () => {
+    const response = reply(page([], null));
+    const send = jest.fn(async () => response);
+    expect(await fetchPageWith(send)(request)).toBe(response);
+    expect(send).toHaveBeenCalledWith('/admin/reviews?cursor=c1', {
+      headers: { Authorization: 'Bearer t' },
+      signal: request.signal,
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+    });
+  });
+
+  test('passes a failed request on, for loadQueue to report', async () => {
+    await expect(fetchPageWith(async () => Promise.reject(new TypeError('offline')))(request)).rejects.toThrow('offline');
   });
 });

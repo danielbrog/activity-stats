@@ -7,3 +7,11 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HT
   node.textContent = text;
   return node;
 }
+
+/** A plain button (never a form submit) that calls `onClick` with itself. */
+export function button(text: string, onClick: (node: HTMLButtonElement) => void): HTMLButtonElement {
+  const node = el('button', text);
+  node.type = 'button';
+  node.addEventListener('click', () => onClick(node));
+  return node;
+}
