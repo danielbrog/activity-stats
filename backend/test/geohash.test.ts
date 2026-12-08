@@ -48,6 +48,18 @@ describe('tilesOfPoints', () => {
     expect(tilesOfPoints(decoded.points)).toEqual({ ok: true, tiles: line.tiles });
   });
 
+  it('files a point within the margin of a tile edge on both sides, near the pole as well', () => {
+    const tiles = (lat: number, lon: number) => {
+      const result = tilesOfPoints([{ lat, lon }]);
+      return result.ok ? result.tiles.length : 0;
+    };
+    // 0.0004 degrees is about 44 m: inside the margin; 0.0006 is outside it.
+    expect(tiles(-90 + 754 * H - 0.0004, 20.5 * W)).toBe(2);
+    expect(tiles(-90 + 754 * H - 0.0006, 20.5 * W)).toBe(1);
+    expect(tiles(80, -180 + 300 * W + 0.002)).toBe(2); // ~39 m east of an edge at 80°N
+    expect(tiles(90, 180)).toBe(1); // clamped to the world
+  });
+
   /** One point in each of [n] cells along a row, away from their edges. */
   const pointsInCells = (n: number) => Array.from({ length: n }, (_, i) => ({ lat: 10.5 * H, lon: (20.5 + i) * W }));
 

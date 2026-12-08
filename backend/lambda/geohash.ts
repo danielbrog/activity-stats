@@ -76,16 +76,38 @@ export type TilesResult =
   | { ok: false; reason: 'bad_point' | 'bad_box' | 'too_many_tiles' };
 
 /**
- * A segment's tiles: the tile of each of its line's [points], each once, sorted. More than
- * [maxTiles] is refused. Enough for matching: a ride that covers the segment passes near
- * every point, so it asks for each of these tiles.
+ * How far round each point a segment is filed: 0.0005 degrees of latitude, over 55 m, more
+ * than the 25 m a ride may be from a segment and still match it.
+ */
+export const MARGIN_DEGREES = 0.0005;
+
+/** The box [MARGIN_DEGREES] round a point, wider in longitude away from the equator, clamped to the world. */
+export function marginBox({ lat, lon }: LatLon): Box {
+  const cos = Math.max(Math.cos(((Math.abs(lat) + MARGIN_DEGREES) * Math.PI) / 180), 0.01);
+  const dLon = MARGIN_DEGREES / cos;
+  return {
+    minLat: Math.max(lat - MARGIN_DEGREES, -90),
+    maxLat: Math.min(lat + MARGIN_DEGREES, 90),
+    minLon: Math.max(lon - dLon, -180),
+    maxLon: Math.min(lon + dLon, 180),
+  };
+}
+
+/**
+ * A segment's tiles: every tile the [marginBox] of any of its line's [points] touches, each
+ * once, sorted. More than [maxTiles] is refused. So a ride whose fix is within 25 m of any
+ * point of the segment has that fix's own tile among these, and the phone only has to ask for
+ * the tile of each fix.
  */
 export function tilesOfPoints(points: readonly LatLon[], maxTiles: number = MAX_TILES): TilesResult {
   if (points.length === 0) return { ok: false, reason: 'bad_point' };
   const tiles = new Set<string>();
-  for (const { lat, lon } of points) {
-    if (!isLat(lat) || !isLon(lon)) return { ok: false, reason: 'bad_point' };
-    tiles.add(encodeGeohash(lat, lon, TILE_LENGTH));
+  for (const point of points) {
+    if (!isLat(point.lat) || !isLon(point.lon)) return { ok: false, reason: 'bad_point' };
+    // A margin box is far smaller than a tile, so it touches at most four.
+    const near = tilesOfBox(marginBox(point), 4);
+    if (!near.ok) return near;
+    for (const tile of near.tiles) tiles.add(tile);
     if (tiles.size > maxTiles) return { ok: false, reason: 'too_many_tiles' };
   }
   return { ok: true, tiles: [...tiles].sort() };
@@ -94,9 +116,8 @@ export function tilesOfPoints(points: readonly LatLon[], maxTiles: number = MAX_
 /**
  * Every tile [box] touches, sorted: each cell from the one holding its south-west corner to
  * the one holding its north-east corner. A box that only touches a cell's edge still counts.
- * For areas round a ride (the phone, and the server's duplicate check later), not for filing a
- * segment. More than [maxTiles] is refused before any are listed, so even a box the size of the
- * world costs nothing. A box across ±180 degrees isn't supported: as a plain min/max it spans
+ * More than [maxTiles] is refused before any are listed, so even a box the size of the world
+ * costs nothing. A box across ±180 degrees isn't supported: as a plain min/max it spans
  * the whole world the other way, and is refused as too many tiles.
  */
 export function tilesOfBox(box: Box, maxTiles: number = MAX_TILES): TilesResult {
