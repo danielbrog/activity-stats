@@ -1,7 +1,6 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { tilesOfBox } from '../lambda/geohash';
-import { boundsOf, decodePolyline } from '../lambda/polyline';
+import { decodePolyline } from '../lambda/polyline';
 import { MAX_PATH_LENGTH } from '../lambda/segment';
 
 /** The shared test data the phone will check its own code against too. */
@@ -72,20 +71,5 @@ describe('decodePolyline', () => {
   it('decodes a line of the greatest length allowed', () => {
     const result = decodePolyline('?'.repeat(MAX_PATH_LENGTH));
     expect(result.ok && result.points.length).toBe(MAX_PATH_LENGTH / 2);
-  });
-});
-
-describe('boundsOf', () => {
-  it('is the min and max of each axis', () => {
-    const points = [
-      { lat: 1, lon: -2 },
-      { lat: -3, lon: 4 },
-      { lat: 2, lon: 0 },
-    ];
-    expect(boundsOf(points)).toEqual({ minLat: -3, maxLat: 2, minLon: -2, maxLon: 4 });
-  });
-
-  it('gives no tiles for no points', () => {
-    expect(tilesOfBox(boundsOf([]))).toEqual({ ok: false, reason: 'bad_box' });
   });
 });

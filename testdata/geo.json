@@ -1,5 +1,5 @@
 {
-  "about": "Shared test data for the geohash tile rule and polyline decoding (docs/database/segments.md, \"Tiles\"). Read by backend/test; the app reads it later. Every value was checked against independent implementations (ngeohash, @mapbox/polyline).",
+  "about": "Test data for geohash tiles and polyline decoding (docs/database/segments.md, \"Tiles\"). The points are the cell rule the app must match; the lines and their tiles test the server's filing rule. Every value was checked against independent implementations (ngeohash, @mapbox/polyline).",
   "tileLength": 4,
   "points": [
     { "name": "negative zero is the lower edge too", "lat": -0.0, "lon": -0.0, "length": 4, "geohash": "s000" },
@@ -16,21 +16,6 @@
     { "name": "just west of that edge", "lat": 42.6, "lon": -5.6250000001, "length": 4, "geohash": "ezef" },
     { "name": "on a latitude edge: upper cell", "lat": 42.5390625, "lon": -5.6, "length": 4, "geohash": "ezs4" },
     { "name": "just south of that edge", "lat": 42.5390624999, "lon": -5.6, "length": 4, "geohash": "ezs1" }
-  ],
-  "boxes": [
-    { "name": "one point", "minLat": 42.6, "maxLat": 42.6, "minLon": -5.6, "maxLon": -5.6, "tiles": ["ezs4"] },
-    { "name": "across the corner of four cells", "minLat": 42.5, "maxLat": 42.6, "minLon": -5.7, "maxLon": -5.6, "tiles": ["ezec", "ezef", "ezs1", "ezs4"] },
-    { "name": "east edge exactly on a cell edge: touching counts", "minLat": 42.55, "maxLat": 42.6, "minLon": -5.7, "maxLon": -5.625, "tiles": ["ezef", "ezs4"] },
-    { "name": "east edge just short of it", "minLat": 42.55, "maxLat": 42.6, "minLon": -5.7, "maxLon": -5.6250000001, "tiles": ["ezef"] },
-    { "name": "west edge exactly on a cell edge: the cell to the west is not included", "minLat": 42.55, "maxLat": 42.6, "minLon": -5.625, "maxLon": -5.5, "tiles": ["ezs4"] },
-    { "name": "exactly one cell: its upper edges touch three more", "minLat": 42.5390625, "maxLat": 42.71484375, "minLon": -5.625, "maxLon": -5.2734375, "tiles": ["ezs4", "ezs5", "ezs6", "ezs7"] },
-    { "name": "just inside one cell", "minLat": 42.5390625, "maxLat": 42.714843749, "minLon": -5.625, "maxLon": -5.273437501, "tiles": ["ezs4"] },
-    { "name": "a segment-sized box over 2 by 3 cells", "minLat": 57.6, "maxLat": 57.7, "minLon": 10.2, "maxLon": 10.9, "tiles": ["u4pr", "u4px", "u4pz", "u4r2", "u4r8", "u4rb"] },
-    { "name": "north-east corner of the world", "minLat": 89.9, "maxLat": 90, "minLon": 179.9, "maxLon": 180, "tiles": ["zzzz"] },
-    { "name": "south-west corner of the world", "minLat": -90, "maxLat": -89.9, "minLon": -180, "maxLon": -179.9, "tiles": ["0000"] },
-    { "name": "north and east edges at -0.0 touch the cells at 0", "minLat": -0.1, "maxLat": -0.0, "minLon": -0.1, "maxLon": -0.0, "tiles": ["7zzz", "ebpb", "kpbp", "s000"] },
-    { "name": "only the north edge on a cell edge", "minLat": 42.5, "maxLat": 42.5390625, "minLon": -5.6, "maxLon": -5.55, "tiles": ["ezs1", "ezs4"] },
-    { "name": "south and west of 0", "minLat": -34.65, "maxLat": -34.55, "minLon": -58.5, "maxLon": -58.4, "tiles": ["69y6", "69y7"] }
   ],
   "polylines": [
     { "name": "google sample", "encoded": "_p~iF~ps|U_ulLnnqC_mqNvxq`@", "points": [[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]], "tiles": ["9pwn", "9qfe", "9r1z"] },

@@ -1,13 +1,12 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { encodeGeohash, MAX_TILES, TILE_LENGTH, tilesOfBox, tilesOfPoints } from '../lambda/geohash';
-import { decodePolyline, type Box } from '../lambda/polyline';
+import { encodeGeohash, MAX_TILES, TILE_LENGTH, tilesOfPoints } from '../lambda/geohash';
+import { decodePolyline } from '../lambda/polyline';
 
 /** The shared test data the phone will check its own code against too. */
 const geo = JSON.parse(readFileSync(join(__dirname, '../../testdata/geo.json'), 'utf8')) as {
   tileLength: number;
   points: { name: string; lat: number; lon: number; length: number; geohash: string }[];
-  boxes: ({ name: string; tiles: string[] } & Box)[];
   polylines: { name: string; encoded: string; tiles: string[] }[];
 };
 
@@ -76,61 +75,9 @@ describe('tilesOfPoints', () => {
   ])('refuses %s', (_, points) => {
     expect(tilesOfPoints(points)).toEqual({ ok: false, reason: 'bad_point' });
   });
-});
 
-describe('tilesOfBox', () => {
-  it.each(geo.boxes.map((b) => [b.name, b] as const))('matches the shared box: %s', (_, b) => {
-    expect(tilesOfBox(b)).toEqual({ ok: true, tiles: b.tiles });
-  });
-
-  /** A box over [across] × [up] whole cells, kept just inside their upper edges. */
-  const cellsBox = (across: number, up: number): Box => ({
-    minLat: 10 * H,
-    maxLat: (10 + up) * H - 1e-9,
-    minLon: 20 * W,
-    maxLon: (20 + across) * W - 1e-9,
-  });
-
-  it(`allows ${MAX_TILES} tiles and refuses one more`, () => {
-    const twenty = tilesOfBox(cellsBox(4, 5));
-    expect(twenty.ok && twenty.tiles.length).toBe(MAX_TILES);
-    expect(tilesOfBox(cellsBox(3, 7))).toEqual({ ok: false, reason: 'too_many_tiles' });
-  });
-
-  it('takes no cap when given Infinity', () => {
-    const result = tilesOfBox(cellsBox(7, 3), Infinity);
-    expect(result.ok && result.tiles.length).toBe(21);
-  });
-
-  it('refuses a box the size of the world without listing its tiles', () => {
-    const started = Date.now();
-    expect(tilesOfBox({ minLat: -90, maxLat: 90, minLon: -180, maxLon: 180 })).toEqual({ ok: false, reason: 'too_many_tiles' });
-    // Listing its million tiles would take far longer than this.
-    expect(Date.now() - started).toBeLessThan(1000);
-  });
-
-  it('refuses a short line across ±180 degrees, whose box spans the world the other way', () => {
-    expect(tilesOfBox({ minLat: 10, maxLat: 10.01, minLon: -179.99, maxLon: 179.99 })).toEqual({
-      ok: false,
-      reason: 'too_many_tiles',
-    });
-  });
-
-  it.each([
-    ['NaN', { minLat: NaN, maxLat: 1, minLon: 0, maxLon: 1 }],
-    ['Infinity', { minLat: 0, maxLat: 1, minLon: 0, maxLon: Infinity }],
-    ['min above max', { minLat: 2, maxLat: 1, minLon: 0, maxLon: 1 }],
-    ['latitude 91', { minLat: 0, maxLat: 91, minLon: 0, maxLon: 1 }],
-    ['longitude -181', { minLat: 0, maxLat: 1, minLon: -181, maxLon: 1 }],
-  ])('refuses a bad box: %s', (_, box) => {
-    expect(tilesOfBox(box)).toEqual({ ok: false, reason: 'bad_box' });
-  });
-
-  it('lists tiles sorted, each the geohash of a point inside it', () => {
-    const result = tilesOfBox(cellsBox(3, 2));
-    if (!result.ok) throw new Error(result.reason);
-    expect(result.tiles).toEqual([...result.tiles].sort());
-    expect(result.tiles).toContain(encodeGeohash(10.5 * H, 20.5 * W, TILE_LENGTH));
-    expect(result.tiles).toContain(encodeGeohash(11.5 * H, 22.5 * W, TILE_LENGTH));
+  it('lists tiles sorted', () => {
+    const result = tilesOfPoints([...pointsInCells(3)].reverse());
+    expect(result.ok && result.tiles).toEqual(result.ok && [...result.tiles].sort());
   });
 });

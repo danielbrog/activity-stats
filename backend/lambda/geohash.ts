@@ -1,4 +1,4 @@
-import type { Box, LatLon } from './polyline';
+import type { LatLon } from './polyline';
 
 /**
  * Geohash cells and the catalogue's tiles. The exact rule is written out in
@@ -73,7 +73,7 @@ export function encodeGeohash(lat: number, lon: number, length: number): string 
 
 export type TilesResult =
   | { ok: true; tiles: string[] }
-  | { ok: false; reason: 'bad_point' | 'bad_box' | 'too_many_tiles' };
+  | { ok: false; reason: 'bad_point' | 'too_many_tiles' };
 
 /**
  * How far round each point a segment is filed: 0.0005 degrees of latitude, over 55 m, more
@@ -81,61 +81,32 @@ export type TilesResult =
  */
 export const MARGIN_DEGREES = 0.0005;
 
-/** The box [MARGIN_DEGREES] round a point, wider in longitude away from the equator, clamped to the world. */
-export function marginBox({ lat, lon }: LatLon): Box {
+/**
+ * The corners of a square [MARGIN_DEGREES] round a point, wider in longitude away from the
+ * equator, clamped to the world. The square is far smaller than a tile, so the tiles its
+ * corners are in are every tile it touches.
+ */
+export function marginCorners({ lat, lon }: LatLon): LatLon[] {
   const cos = Math.max(Math.cos(((Math.abs(lat) + MARGIN_DEGREES) * Math.PI) / 180), 0.01);
   const dLon = MARGIN_DEGREES / cos;
-  return {
-    minLat: Math.max(lat - MARGIN_DEGREES, -90),
-    maxLat: Math.min(lat + MARGIN_DEGREES, 90),
-    minLon: Math.max(lon - dLon, -180),
-    maxLon: Math.min(lon + dLon, 180),
-  };
+  const lats = [Math.max(lat - MARGIN_DEGREES, -90), Math.min(lat + MARGIN_DEGREES, 90)];
+  const lons = [Math.max(lon - dLon, -180), Math.min(lon + dLon, 180)];
+  return lats.flatMap((cLat) => lons.map((cLon) => ({ lat: cLat, lon: cLon })));
 }
 
 /**
- * A segment's tiles: every tile the [marginBox] of any of its line's [points] touches, each
- * once, sorted. More than [maxTiles] is refused. So a ride whose fix is within 25 m of any
- * point of the segment has that fix's own tile among these, and the phone only has to ask for
- * the tile of each fix.
+ * A segment's tiles: the tile of each [marginCorners] corner of each of its line's [points],
+ * each tile once, sorted. More than [maxTiles] is refused. So a ride whose fix is within 25 m
+ * of any point of the segment has that fix's own tile among these, and the phone only has to
+ * ask for the tile of each fix.
  */
 export function tilesOfPoints(points: readonly LatLon[], maxTiles: number = MAX_TILES): TilesResult {
   if (points.length === 0) return { ok: false, reason: 'bad_point' };
   const tiles = new Set<string>();
   for (const point of points) {
     if (!isLat(point.lat) || !isLon(point.lon)) return { ok: false, reason: 'bad_point' };
-    // A margin box is far smaller than a tile, so it touches at most four.
-    const near = tilesOfBox(marginBox(point), 4);
-    if (!near.ok) return near;
-    for (const tile of near.tiles) tiles.add(tile);
+    for (const corner of marginCorners(point)) tiles.add(encodeGeohash(corner.lat, corner.lon, TILE_LENGTH));
     if (tiles.size > maxTiles) return { ok: false, reason: 'too_many_tiles' };
   }
   return { ok: true, tiles: [...tiles].sort() };
-}
-
-/**
- * Every tile [box] touches, sorted: each cell from the one holding its south-west corner to
- * the one holding its north-east corner. A box that only touches a cell's edge still counts.
- * More than [maxTiles] is refused before any are listed, so even a box the size of the world
- * costs nothing. A box across ±180 degrees isn't supported: as a plain min/max it spans
- * the whole world the other way, and is refused as too many tiles.
- */
-export function tilesOfBox(box: Box, maxTiles: number = MAX_TILES): TilesResult {
-  const { minLat, maxLat, minLon, maxLon } = box;
-  if (!isLat(minLat) || !isLat(maxLat) || !isLon(minLon) || !isLon(maxLon) || minLat > maxLat || minLon > maxLon) {
-    return { ok: false, reason: 'bad_box' };
-  }
-  const lonBits = lonBitsOf(TILE_LENGTH);
-  const latBits = latBitsOf(TILE_LENGTH);
-  const ix0 = cellIndex(minLon, -180, 180, lonBits);
-  const ix1 = cellIndex(maxLon, -180, 180, lonBits);
-  const iy0 = cellIndex(minLat, -90, 90, latBits);
-  const iy1 = cellIndex(maxLat, -90, 90, latBits);
-  if ((ix1 - ix0 + 1) * (iy1 - iy0 + 1) > maxTiles) return { ok: false, reason: 'too_many_tiles' };
-
-  const tiles: string[] = [];
-  for (let ix = ix0; ix <= ix1; ix++) {
-    for (let iy = iy0; iy <= iy1; iy++) tiles.push(nameOf(ix, iy, TILE_LENGTH));
-  }
-  return { ok: true, tiles: tiles.sort() };
 }

@@ -11,13 +11,6 @@ export interface LatLon {
   lon: number;
 }
 
-export interface Box {
-  minLat: number;
-  maxLat: number;
-  minLon: number;
-  maxLon: number;
-}
-
 /** Why a line can't be used. The approve route replies 422 with this as its `reason`. */
 export type PolylineFailure = 'path_too_long' | 'path_malformed' | 'path_truncated' | 'path_out_of_range' | 'path_too_short';
 
@@ -79,16 +72,4 @@ export function decodePolyline(encoded: unknown): DecodeResult {
   }
   if (points.length < MIN_PATH_POINTS) return { ok: false, reason: 'path_too_short' };
   return { ok: true, points };
-}
-
-/** The smallest box holding every point: a plain min/max, as the phone's `RouteBounds.of`. */
-export function boundsOf(points: readonly LatLon[]): Box {
-  const box = { minLat: Infinity, maxLat: -Infinity, minLon: Infinity, maxLon: -Infinity };
-  for (const p of points) {
-    box.minLat = Math.min(box.minLat, p.lat);
-    box.maxLat = Math.max(box.maxLat, p.lat);
-    box.minLon = Math.min(box.minLon, p.lon);
-    box.maxLon = Math.max(box.maxLon, p.lon);
-  }
-  return box;
 }

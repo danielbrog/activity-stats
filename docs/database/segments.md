@@ -134,7 +134,7 @@ Key: `segmentId`, a new UUID made on approval.
 |---|---|
 | name | the only field admins can change |
 | path, distanceMeters, sport | frozen at approval |
-| minLat, maxLat, minLon, maxLon; tiles | box, and the tiles it is filed under ([Tiles](#tiles)) |
+| tiles | the tiles it is filed under ([Tiles](#tiles)) |
 | version | goes up on each name change |
 | verifiedAt, verifiedBy, updatedAt | |
 | unpublishedAt | set when taken down; the row is kept |
@@ -144,7 +144,7 @@ Key: `segmentId`, a new UUID made on approval.
 ### `PublicSegmentTiles`: the search index
 
 Key: `tile` (length-4 geohash) + `segmentId`. Each row carries name, path, distanceMeters, sport,
-box, tiles, version and updatedAt. Written only from `VerifiedSegments` (approve, rename,
+tiles, version and updatedAt. Written only from `VerifiedSegments` (approve, rename,
 replace, unpublish); one row per tile the segment is filed under, worked out as in
 [Tiles](#tiles). No user ids.
 
@@ -211,8 +211,8 @@ No rider-facing Lambda can write a verified segment: AWS refuses the write.
 
 - Ids are UUIDs everywhere; a verified segment never reuses a personal segment's id.
 - Geohash: Kotlin on the phone, TypeScript on the server (`backend/lambda/geohash.ts`), both
-  checked against the `points` in `testdata/geo.json`; its boxes and lines test the server's
-  filing rule only.
+  checked against the `points` in `testdata/geo.json`; its lines test the server's filing
+  rule only.
 - Admin: any account in the separate admin user pool (no sign-up, TOTP required).
 
 ## Tiles
@@ -236,26 +236,23 @@ cell's lower edge in the cell below. In Kotlin compare plain `Double`s: a boxed 
 once, asked for at most 9 a request. That is all the phone works out; it uses only the cell
 rule above.
 
-**A segment's tiles** (only the server works them out): every tile touched by a margin box
-round any point of the segment's decoded line, each tile once, sorted (`tilesOfPoints`). The
-margin is 0.0005° of latitude and 0.0005° ÷ cos(|lat| + 0.0005°) of longitude, the cosine at
-least 0.01, clamped to ±90 / ±180: over 55 m everywhere. A ride only matches a segment by
-passing within 25 m of its points, so the tile of such a fix is always among these, even when
-the fix is across a tile edge from the segment. Tiles a straight stretch only crosses between
-two points aren't included; a matching ride passes near the points anyway. Capped at 20 tiles:
-approve replies 422 `too_many_tiles` above that.
-
-A box touches every cell from the one holding its south-west corner to the one holding its
-north-east corner, inclusive (`tilesOfBox`): a north or east edge exactly on a cell edge
-includes the next cell, a south or west edge on one doesn't include the cell below.
+**A segment's tiles** (only the server works them out): for each point of the segment's
+decoded line, the tiles of the four corners of a small square round it, each tile once, sorted
+(`tilesOfPoints`). The square reaches 0.0005° of latitude and 0.0005° ÷ cos(|lat| + 0.0005°)
+of longitude each way, the cosine at least 0.01, clamped to ±90 / ±180: over 55 m everywhere.
+It is far smaller than a tile, so its corners' tiles are every tile it touches. A ride only
+matches a segment by passing within 25 m of its points, so the tile of such a fix is always
+among these, even when the fix is across a tile edge from the segment. Tiles a straight stretch
+only crosses between two points aren't included; a matching ride passes near the points
+anyway. Capped at 20 tiles: approve replies 422 `too_many_tiles` above that.
 
 The tile list is stored on the segment's `VerifiedSegments` row and sent with each tile row, so
 the phone never works it out: after downloading a tile it removes rows whose `tiles` include
 that tile but that weren't in the reply. The later duplicate check on submit can use the same
 `tilesOfPoints` on the submission's line.
 
-**Not supported:** lines across ±180° longitude. Boxes are a plain min/max and the phone's line
-maths doesn't wrap, so approve refuses a segment whose box is wider than 180° of longitude.
+**Not supported:** lines across ±180° longitude. The phone's line maths doesn't wrap, so approve
+refuses a segment with a step of more than 180° of longitude between two points.
 
 **The line.** `backend/lambda/polyline.ts` reads a segment's `path` as the phone writes it, but
 stricter: at most 50,000 characters, at least 2 points, every point within ±90 / ±180, and no
