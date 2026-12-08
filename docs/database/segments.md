@@ -72,8 +72,8 @@ so they never clash). Efforts are worked out on the phone and never synced.
 | `fetchedAt` | INTEGER | no | when its verified segments were last downloaded |
 
 - A tile is downloaded again when it is more than a day old and a ride or the map needs it.
-- After a download, verified rows whose box falls in that tile but weren't in the reply are
-  removed (the phone works out a row's tiles from its box, so no link table is needed).
+- After a download, verified rows filed under that tile but not in the reply are removed (each
+  row keeps the `tiles` list the server sent with it, so no link table is needed).
 - Tiles not fetched for 30 days are dropped, with verified rows not refreshed for 30 days.
 
 ### Rules
@@ -134,7 +134,7 @@ Key: `segmentId`, a new UUID made on approval.
 |---|---|
 | name | the only field admins can change |
 | path, distanceMeters, sport | frozen at approval |
-| minLat, maxLat, minLon, maxLon; tiles | box, and the tiles it covers |
+| tiles | the tiles it is filed under ([Tiles](#tiles)) |
 | version | goes up on each name change |
 | verifiedAt, verifiedBy, updatedAt | |
 | unpublishedAt | set when taken down; the row is kept |
@@ -144,8 +144,9 @@ Key: `segmentId`, a new UUID made on approval.
 ### `PublicSegmentTiles`: the search index
 
 Key: `tile` (length-4 geohash) + `segmentId`. Each row carries name, path, distanceMeters, sport,
-box, version and updatedAt. Written only from `VerifiedSegments` (approve, rename, replace,
-unpublish); one row per tile the segment's box touches. No user ids.
+tiles, version and updatedAt. Written only from `VerifiedSegments` (approve, rename,
+replace, unpublish); one row per tile the segment is filed under, worked out as in
+[Tiles](#tiles). No user ids.
 
 ## Status changes
 
@@ -209,9 +210,54 @@ No rider-facing Lambda can write a verified segment: AWS refuses the write.
 ## Shared rules
 
 - Ids are UUIDs everywhere; a verified segment never reuses a personal segment's id.
-- Geohash: Kotlin on the phone, TypeScript on the server, checked against one shared list of
-  test points and cells.
+- Geohash: Kotlin on the phone, TypeScript on the server (`backend/lambda/geohash.ts`), both
+  checked against the `points` in `testdata/geo.json`; its lines test the server's filing
+  rule only.
 - Admin: any account in the separate admin user pool (no sign-up, TOTP required).
+
+## Tiles
+
+The phone and the server must agree exactly on which tile a point is in, or a segment silently
+goes missing from the catalogue. That cell rule is the only part the phone copies.
+
+**Cell.** A tile is a 4-character geohash: 10 bits of longitude and 10 of latitude, so
+0.3515625° wide and 0.17578125° tall. For each axis, halve the range (−180…180 for longitude,
+−90…90 for latitude) 10 times; a value at or above the middle (`>=`) takes the upper half and
+bit 1, otherwise the lower half and bit 0. So a cell holds its lower edge but not its upper
+one, and 90 and 180 fall in the last cell. The middles are exact in floating point. The name
+interleaves the bits, longitude first, most significant first, 5 bits a character from
+`0123456789bcdefghjkmnpqrstuvwxyz` (standard geohash).
+
+Don't use a geohash library: common ones (ngeohash, for one) test `>` and put a point on a
+cell's lower edge in the cell below. In Kotlin compare plain `Double`s: a boxed `Double?` or a
+`Comparable` compares by total order, where −0.0 < 0.0; here −0.0 counts as 0.
+
+**A ride's tiles** (the phone, to ask for the catalogue): the tile of each kept fix, each tile
+once, asked for at most 9 a request. That is all the phone works out; it uses only the cell
+rule above.
+
+**A segment's tiles** (only the server works them out): for each point of the segment's
+decoded line, the tiles of the four corners of a small square round it, each tile once, sorted
+(`tilesOfPoints`). The square reaches 0.0005° of latitude and 0.0005° ÷ cos(|lat| + 0.0005°)
+of longitude each way, the cosine at least 0.01, clamped to ±90 / ±180: over 55 m everywhere.
+It is far smaller than a tile, so its corners' tiles are every tile it touches. A ride only
+matches a segment by passing within 25 m of its points, so the tile of such a fix is always
+among these, even when the fix is across a tile edge from the segment. Tiles a straight stretch
+only crosses between two points aren't included; a matching ride passes near the points
+anyway. Capped at 20 tiles: approve replies 422 `too_many_tiles` above that.
+
+The tile list is stored on the segment's `VerifiedSegments` row and sent with each tile row, so
+the phone never works it out: after downloading a tile it removes rows whose `tiles` include
+that tile but that weren't in the reply. The later duplicate check on submit can use the same
+`tilesOfPoints` on the submission's line.
+
+**Not supported:** lines across ±180° longitude. The phone's line maths doesn't wrap, so approve
+refuses a segment with a step of more than 180° of longitude between two points.
+
+**The line.** `backend/lambda/polyline.ts` reads a segment's `path` as the phone writes it, but
+stricter: at most 50,000 characters, at least 2 points, every point within ±90 / ±180, and no
+number longer than 6 characters. A line that fails gives a fixed reason (`path_too_long`,
+`path_malformed`, `path_truncated`, `path_out_of_range`, `path_too_short`), never an error.
 
 ## Left out on purpose
 

@@ -29,6 +29,7 @@ jobs:
     outputs:
       app: ${{ steps.filter.outputs.app }}
       backend: ${{ steps.filter.outputs.backend }}
+      testdata: ${{ steps.filter.outputs.testdata }}
       workflow: ${{ steps.filter.outputs.workflow }}
     steps:
       - uses: actions/checkout@v7
@@ -47,8 +48,12 @@ jobs:
               - '!.claude/**'
               - '!.gitignore'
               - '!backend/**'
+              - '!testdata/**'
             backend:
               - 'backend/**'
+              - '!**/*.md'
+            testdata:
+              - 'testdata/**'
               - '!**/*.md'
             workflow:
               - '.github/workflows/**'
@@ -88,6 +93,7 @@ jobs:
     if: >-
       github.event_name == 'push' ||
       needs.changes.outputs.backend == 'true' ||
+      needs.changes.outputs.testdata == 'true' ||
       needs.changes.outputs.workflow == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
