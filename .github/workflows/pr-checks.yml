@@ -1,7 +1,8 @@
 # The checks release-checker runs locally, on GitHub's machines: app build, unit tests,
 # on-device test compile, ktlint and lint; backend type check and tests; the secret scan.
-# Jobs are picked from the changed paths, like release-checker does. A job skipped by its
-# `if:` counts as passed for branch protection, so docs-only PRs can still merge.
+# Jobs are picked from the changed paths, like release-checker does. `testdata/` (data the
+# tests share) runs the backend job; the app job joins once the app's tests read it. A job
+# skipped by its `if:` counts as passed for branch protection, so docs-only PRs can still merge.
 name: PR checks
 
 on:
@@ -29,6 +30,7 @@ jobs:
     outputs:
       app: ${{ steps.filter.outputs.app }}
       backend: ${{ steps.filter.outputs.backend }}
+      testdata: ${{ steps.filter.outputs.testdata }}
       workflow: ${{ steps.filter.outputs.workflow }}
     steps:
       - uses: actions/checkout@v7
@@ -47,8 +49,14 @@ jobs:
               - '!.claude/**'
               - '!.gitignore'
               - '!backend/**'
+              # Only the backend's tests read testdata/ so far. Drop this line when the
+              # app's do, here and in release-checker.
+              - '!testdata/**'
             backend:
               - 'backend/**'
+              - '!**/*.md'
+            testdata:
+              - 'testdata/**'
               - '!**/*.md'
             workflow:
               - '.github/workflows/**'
@@ -88,6 +96,7 @@ jobs:
     if: >-
       github.event_name == 'push' ||
       needs.changes.outputs.backend == 'true' ||
+      needs.changes.outputs.testdata == 'true' ||
       needs.changes.outputs.workflow == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

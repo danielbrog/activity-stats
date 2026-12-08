@@ -1,0 +1,43 @@
+{
+  "about": "Shared test data for the geohash tile rule and polyline decoding (docs/database/segments.md, \"Tiles\"). Read by backend/test; the app reads it later. Every value was checked against independent implementations (ngeohash, @mapbox/polyline).",
+  "tileLength": 4,
+  "points": [
+    { "name": "negative zero is the lower edge too", "lat": -0.0, "lon": -0.0, "length": 4, "geohash": "s000" },
+    { "name": "wikipedia: Spain, length 4", "lat": 42.6, "lon": -5.6, "length": 4, "geohash": "ezs4" },
+    { "name": "wikipedia: Spain, length 5", "lat": 42.6, "lon": -5.6, "length": 5, "geohash": "ezs42" },
+    { "name": "wikipedia: Denmark, length 11", "lat": 57.64911, "lon": 10.40744, "length": 11, "geohash": "u4pruydqqvj" },
+    { "name": "wikipedia: Brazil, length 12", "lat": -25.382708, "lon": -49.265506, "length": 12, "geohash": "6gkzwgjzn820" },
+    { "name": "origin is the lower edge of s000", "lat": 0, "lon": 0, "length": 4, "geohash": "s000" },
+    { "name": "north-east corner", "lat": 90, "lon": 180, "length": 4, "geohash": "zzzz" },
+    { "name": "south-west corner", "lat": -90, "lon": -180, "length": 4, "geohash": "0000" },
+    { "name": "south-east corner", "lat": -90, "lon": 180, "length": 4, "geohash": "pbpb" },
+    { "name": "north-west corner", "lat": 90, "lon": -180, "length": 4, "geohash": "bpbp" },
+    { "name": "on a longitude edge: upper cell", "lat": 42.6, "lon": -5.625, "length": 4, "geohash": "ezs4" },
+    { "name": "just west of that edge", "lat": 42.6, "lon": -5.6250000001, "length": 4, "geohash": "ezef" },
+    { "name": "on a latitude edge: upper cell", "lat": 42.5390625, "lon": -5.6, "length": 4, "geohash": "ezs4" },
+    { "name": "just south of that edge", "lat": 42.5390624999, "lon": -5.6, "length": 4, "geohash": "ezs1" }
+  ],
+  "boxes": [
+    { "name": "one point", "minLat": 42.6, "maxLat": 42.6, "minLon": -5.6, "maxLon": -5.6, "tiles": ["ezs4"] },
+    { "name": "across the corner of four cells", "minLat": 42.5, "maxLat": 42.6, "minLon": -5.7, "maxLon": -5.6, "tiles": ["ezec", "ezef", "ezs1", "ezs4"] },
+    { "name": "east edge exactly on a cell edge: touching counts", "minLat": 42.55, "maxLat": 42.6, "minLon": -5.7, "maxLon": -5.625, "tiles": ["ezef", "ezs4"] },
+    { "name": "east edge just short of it", "minLat": 42.55, "maxLat": 42.6, "minLon": -5.7, "maxLon": -5.6250000001, "tiles": ["ezef"] },
+    { "name": "west edge exactly on a cell edge: the cell to the west is not included", "minLat": 42.55, "maxLat": 42.6, "minLon": -5.625, "maxLon": -5.5, "tiles": ["ezs4"] },
+    { "name": "exactly one cell: its upper edges touch three more", "minLat": 42.5390625, "maxLat": 42.71484375, "minLon": -5.625, "maxLon": -5.2734375, "tiles": ["ezs4", "ezs5", "ezs6", "ezs7"] },
+    { "name": "just inside one cell", "minLat": 42.5390625, "maxLat": 42.714843749, "minLon": -5.625, "maxLon": -5.273437501, "tiles": ["ezs4"] },
+    { "name": "a segment-sized box over 2 by 3 cells", "minLat": 57.6, "maxLat": 57.7, "minLon": 10.2, "maxLon": 10.9, "tiles": ["u4pr", "u4px", "u4pz", "u4r2", "u4r8", "u4rb"] },
+    { "name": "north-east corner of the world", "minLat": 89.9, "maxLat": 90, "minLon": 179.9, "maxLon": 180, "tiles": ["zzzz"] },
+    { "name": "south-west corner of the world", "minLat": -90, "maxLat": -89.9, "minLon": -180, "maxLon": -179.9, "tiles": ["0000"] },
+    { "name": "north and east edges at -0.0 touch the cells at 0", "minLat": -0.1, "maxLat": -0.0, "minLon": -0.1, "maxLon": -0.0, "tiles": ["7zzz", "ebpb", "kpbp", "s000"] },
+    { "name": "only the north edge on a cell edge", "minLat": 42.5, "maxLat": 42.5390625, "minLon": -5.6, "maxLon": -5.55, "tiles": ["ezs1", "ezs4"] },
+    { "name": "south and west of 0", "minLat": -34.65, "maxLat": -34.55, "minLon": -58.5, "maxLon": -58.4, "tiles": ["69y6", "69y7"] }
+  ],
+  "polylines": [
+    { "name": "google sample", "encoded": "_p~iF~ps|U_ulLnnqC_mqNvxq`@", "points": [[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]] },
+    { "name": "southward and westward steps", "encoded": "|p|yCldukHz@dB|E|I", "points": [[-25.38271, -49.26551], [-25.38301, -49.26602], [-25.38412, -49.26777]] },
+    { "name": "a repeated point", "encoded": "}qz~Iouo~@??Q_@", "points": [[57.64911, 10.40744], [57.64911, 10.40744], [57.6492, 10.4076]] },
+    { "name": "corner to corner, the largest step", "encoded": "_cidP_gsia@~fsia@~ngtcA", "points": [[90, 180], [-90, -180]] },
+    { "name": "two points at the origin", "encoded": "????", "points": [[0, 0], [0, 0]] },
+    { "name": "a 40-point run", "encoded": "_i_cG~vda@_B^_B^]^_BvA_B^]^_B^_BvA]^_B^_B^]vA_B^_B^]^_BvA_B^]^_B^_BvA]^_B^_B^]vA_B^_B^]^_BvA_B^]^_B^_BvA]^_B^_B^]vA_B^_B^]^", "points": [[42.6, -5.6], [42.60048, -5.60016], [42.60096, -5.60032], [42.60111, -5.60048], [42.60159, -5.60092], [42.60207, -5.60108], [42.60222, -5.60124], [42.6027, -5.6014], [42.60318, -5.60184], [42.60333, -5.602], [42.60381, -5.60216], [42.60429, -5.60232], [42.60444, -5.60276], [42.60492, -5.60292], [42.6054, -5.60308], [42.60555, -5.60324], [42.60603, -5.60368], [42.60651, -5.60384], [42.60666, -5.604], [42.60714, -5.60416], [42.60762, -5.6046], [42.60777, -5.60476], [42.60825, -5.60492], [42.60873, -5.60508], [42.60888, -5.60552], [42.60936, -5.60568], [42.60984, -5.60584], [42.60999, -5.606], [42.61047, -5.60644], [42.61095, -5.6066], [42.6111, -5.60676], [42.61158, -5.60692], [42.61206, -5.60736], [42.61221, -5.60752], [42.61269, -5.60768], [42.61317, -5.60784], [42.61332, -5.60828], [42.6138, -5.60844], [42.61428, -5.6086], [42.61443, -5.60876]] }
+  ]
+}
