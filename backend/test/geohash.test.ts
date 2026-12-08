@@ -1,13 +1,14 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { encodeGeohash, MAX_TILES, TILE_LENGTH, tilesOfBox } from '../lambda/geohash';
-import type { Box } from '../lambda/polyline';
+import { encodeGeohash, MAX_TILES, TILE_LENGTH, tilesOfBox, tilesOfPoints } from '../lambda/geohash';
+import { decodePolyline, type Box } from '../lambda/polyline';
 
 /** The shared test data the phone will check its own code against too. */
 const geo = JSON.parse(readFileSync(join(__dirname, '../../testdata/geo.json'), 'utf8')) as {
   tileLength: number;
   points: { name: string; lat: number; lon: number; length: number; geohash: string }[];
   boxes: ({ name: string; tiles: string[] } & Box)[];
+  polylines: { name: string; encoded: string; tiles: string[] }[];
 };
 
 /** One 4-character cell: 360 / 2^10 degrees wide and 180 / 2^10 tall. */
@@ -37,6 +38,31 @@ describe('encodeGeohash', () => {
     [0, Infinity, 4],
   ])('refuses lat %p, lon %p, length %p', (lat, lon, length) => {
     expect(() => encodeGeohash(lat, lon, length)).toThrow(RangeError);
+  });
+});
+
+describe('tilesOfPoints', () => {
+  it.each(geo.polylines.map((l) => [l.name, l] as const))('matches the shared line: %s', (_, line) => {
+    const decoded = decodePolyline(line.encoded);
+    if (!decoded.ok) throw new Error(decoded.reason);
+    expect(tilesOfPoints(decoded.points)).toEqual({ ok: true, tiles: line.tiles });
+  });
+
+  /** One point in each of [n] cells along a row, away from their edges. */
+  const pointsInCells = (n: number) => Array.from({ length: n }, (_, i) => ({ lat: 10.5 * H, lon: (20.5 + i) * W }));
+
+  it(`allows ${MAX_TILES} tiles and refuses one more`, () => {
+    const twenty = tilesOfPoints(pointsInCells(MAX_TILES));
+    expect(twenty.ok && twenty.tiles.length).toBe(MAX_TILES);
+    expect(tilesOfPoints(pointsInCells(MAX_TILES + 1))).toEqual({ ok: false, reason: 'too_many_tiles' });
+  });
+
+  it.each([
+    ['no points', []],
+    ['latitude 91', [{ lat: 91, lon: 0 }]],
+    ['NaN', [{ lat: 0, lon: 0 }, { lat: 0, lon: NaN }]],
+  ])('refuses %s', (_, points) => {
+    expect(tilesOfPoints(points)).toEqual({ ok: false, reason: 'bad_point' });
   });
 });
 

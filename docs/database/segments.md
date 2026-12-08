@@ -72,9 +72,9 @@ so they never clash). Efforts are worked out on the phone and never synced.
 | `fetchedAt` | INTEGER | no | when its verified segments were last downloaded |
 
 - A tile is downloaded again when it is more than a day old and a ride or the map needs it.
-- After a download, verified rows whose box touches that tile but weren't in the reply are
-  removed (the phone works out a row's tiles from its box as in [Tiles](#tiles), so no link
-  table is needed).
+- After a download, verified rows filed under that tile but not in the reply are removed (the
+  phone works out a row's tiles from its line as in [Tiles](#tiles), so no link table is
+  needed).
 - Tiles not fetched for 30 days are dropped, with verified rows not refreshed for 30 days.
 
 ### Rules
@@ -135,7 +135,7 @@ Key: `segmentId`, a new UUID made on approval.
 |---|---|
 | name | the only field admins can change |
 | path, distanceMeters, sport | frozen at approval |
-| minLat, maxLat, minLon, maxLon; tiles | box, and the tiles it covers |
+| minLat, maxLat, minLon, maxLon; tiles | box, and the tiles of its line's points |
 | version | goes up on each name change |
 | verifiedAt, verifiedBy, updatedAt | |
 | unpublishedAt | set when taken down; the row is kept |
@@ -146,8 +146,8 @@ Key: `segmentId`, a new UUID made on approval.
 
 Key: `tile` (length-4 geohash) + `segmentId`. Each row carries name, path, distanceMeters, sport,
 box, version and updatedAt. Written only from `VerifiedSegments` (approve, rename, replace,
-unpublish); one row per tile the segment's box touches, worked out as in [Tiles](#tiles). No
-user ids.
+unpublish); one row per tile the segment's line has a point in, worked out as in
+[Tiles](#tiles). No user ids.
 
 ## Status changes
 
@@ -212,13 +212,13 @@ No rider-facing Lambda can write a verified segment: AWS refuses the write.
 
 - Ids are UUIDs everywhere; a verified segment never reuses a personal segment's id.
 - Geohash: Kotlin on the phone, TypeScript on the server (`backend/lambda/geohash.ts`), both
-  checked against `testdata/geo.json`: points, boxes with their tiles, and encoded lines.
+  checked against `testdata/geo.json`: points, boxes and encoded lines with their tiles.
 - Admin: any account in the separate admin user pool (no sign-up, TOTP required).
 
 ## Tiles
 
-The phone and the server must agree exactly on which tiles a box touches, or a segment
-silently goes missing from the catalogue.
+The phone and the server must agree exactly on which tile a point is in, or a segment silently
+goes missing from the catalogue.
 
 **Cell.** A tile is a 4-character geohash: 10 bits of longitude and 10 of latitude, so
 0.3515625° wide and 0.17578125° tall. For each axis, halve the range (−180…180 for longitude,
@@ -232,24 +232,27 @@ Don't use a geohash library: common ones (ngeohash, for one) test `>` and put a 
 cell's lower edge in the cell below. In Kotlin compare plain `Double`s: a boxed `Double?` or a
 `Comparable` compares by total order, where −0.0 < 0.0; here −0.0 counts as 0.
 
-**A segment's tiles** (the server writes them; the phone must get the same list): every cell
-from the one holding the box's south-west corner to the one holding its north-east corner,
-inclusive on both axes, sorted. So a north or east edge exactly on a cell edge includes the
-next cell (there is none past 90 or 180); a south or west edge on one doesn't include the cell
-below. The box is the plain min/max of the segment's decoded line, not expanded, and is the
-one stored on the row. The server caps it at 20 tiles: approve replies 422 `too_many_tiles`
-above that.
+**A segment's tiles** (the server writes them; the phone must get the same list): the tile of
+each point of the segment's decoded line, each tile once, sorted. Tiles a straight stretch only
+crosses between two points aren't included. That is enough: a ride only matches a segment by
+riding all of it, so it passes within 25 m of every point and asks for each of these tiles.
+The server caps it at 20 tiles: approve replies 422 `too_many_tiles` above that.
 
-The phone works out a downloaded row's tiles from its box with this same rule, to clear out
-rows no longer in a tile. A box with a NaN or infinite value, a latitude outside ±90, a
-longitude outside ±180 or a min above its max has no tiles (`bad_box`); so does one over 400
-tiles, so a bad row can't make the phone list a million. The phone treats such a row as
+The phone works out a downloaded row's tiles from its line with this same rule, to clear out
+rows no longer in a tile. A row whose line doesn't decode has no tiles; the phone treats it as
 invalid.
 
+**A box's tiles** (`tilesOfBox`): every cell from the one holding the box's south-west corner
+to the one holding its north-east corner, inclusive on both axes, sorted. So a north or east
+edge exactly on a cell edge includes the next cell (there is none past 90 or 180); a south or
+west edge on one doesn't include the cell below. A box with a NaN or infinite value, a latitude
+outside ±90, a longitude outside ±180 or a min above its max has no tiles (`bad_box`).
+
 **A ride's tiles** (the phone, to ask for the catalogue): any set of cells that holds every
-point within the match radius (25 m) of the ride's line. Use a margin box round each point of
-the line (adding points where two are more than 50 m apart) and take the union of their tiles:
-that keeps a long ride to few tiles, where one box round the whole ride wouldn't. The margin is
+point within the match radius (25 m) of the ride's points. A ride's fix can be in one cell
+while a segment's point 20 m away is in the next, so use a margin box round each fix, take
+the union of their box tiles, and stop at 400 (a bad ride can't list a million). That keeps a
+long ride to few tiles, where one box round the whole ride wouldn't. The margin is
 0.0005° of latitude and 0.0005° ÷ cos(lat) of longitude, with the cosine taken at the larger
 |lat| of the margin box and at least 0.01: over 55 m everywhere, so the 25 m radius is always
 covered with room for rounding. Clamp latitude to ±90 and longitude to ±180 after adding the
@@ -257,8 +260,8 @@ margin, and ask for at most 9 tiles a request. A check on the server that tiles 
 duplicate check, later) should be as generous: a few tiles too many is harmless, one too few
 misses a segment.
 
-**Not supported:** lines across ±180° longitude. A box is a plain min/max, so such a line's box
-spans the world the other way and is refused as too many tiles.
+**Not supported:** lines across ±180° longitude. Boxes are a plain min/max and the phone's line
+maths doesn't wrap, so approve refuses a segment whose box is wider than 180° of longitude.
 
 **The line.** `backend/lambda/polyline.ts` reads a segment's `path` as the phone writes it, but
 stricter: at most 50,000 characters, at least 2 points, every point within ±90 / ±180, and no

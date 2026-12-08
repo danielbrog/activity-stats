@@ -1,4 +1,4 @@
-import type { Box } from './polyline';
+import type { Box, LatLon } from './polyline';
 
 /**
  * Geohash cells and the catalogue's tiles. The exact rule is written out in
@@ -62,21 +62,42 @@ function nameOf(ix: number, iy: number, length: number): string {
 const isLat = (v: number) => Number.isFinite(v) && v >= -90 && v <= 90;
 const isLon = (v: number) => Number.isFinite(v) && v >= -180 && v <= 180;
 
-/** The standard geohash of a point, [length] characters long (1 to 12). */
+/** The standard geohash of a point, [length] characters long (1 to [MAX_LENGTH]). */
 export function encodeGeohash(lat: number, lon: number, length: number): string {
-  if (!Number.isInteger(length) || length < 1 || length > MAX_LENGTH) throw new RangeError('Geohash length must be 1 to 12');
+  if (!Number.isInteger(length) || length < 1 || length > MAX_LENGTH) {
+    throw new RangeError(`Geohash length must be 1 to ${MAX_LENGTH}`);
+  }
   if (!isLat(lat) || !isLon(lon)) throw new RangeError('Not a coordinate');
   return nameOf(cellIndex(lon, -180, 180, lonBitsOf(length)), cellIndex(lat, -90, 90, latBitsOf(length)), length);
 }
 
-export type TilesResult = { ok: true; tiles: string[] } | { ok: false; reason: 'bad_box' | 'too_many_tiles' };
+export type TilesResult =
+  | { ok: true; tiles: string[] }
+  | { ok: false; reason: 'bad_point' | 'bad_box' | 'too_many_tiles' };
+
+/**
+ * A segment's tiles: the tile of each of its line's [points], each once, sorted. More than
+ * [maxTiles] is refused. Enough for matching: a ride that covers the segment passes near
+ * every point, so it asks for each of these tiles.
+ */
+export function tilesOfPoints(points: readonly LatLon[], maxTiles: number = MAX_TILES): TilesResult {
+  if (points.length === 0) return { ok: false, reason: 'bad_point' };
+  const tiles = new Set<string>();
+  for (const { lat, lon } of points) {
+    if (!isLat(lat) || !isLon(lon)) return { ok: false, reason: 'bad_point' };
+    tiles.add(encodeGeohash(lat, lon, TILE_LENGTH));
+    if (tiles.size > maxTiles) return { ok: false, reason: 'too_many_tiles' };
+  }
+  return { ok: true, tiles: [...tiles].sort() };
+}
 
 /**
  * Every tile [box] touches, sorted: each cell from the one holding its south-west corner to
  * the one holding its north-east corner. A box that only touches a cell's edge still counts.
- * More than [maxTiles] is refused before any are listed, so even a box the size of the world
- * costs nothing. A box across ±180 degrees isn't supported: as a plain min/max it spans the
- * whole world the other way, and is refused as too many tiles.
+ * For areas round a ride (the phone, and the server's duplicate check later), not for filing a
+ * segment. More than [maxTiles] is refused before any are listed, so even a box the size of the
+ * world costs nothing. A box across ±180 degrees isn't supported: as a plain min/max it spans
+ * the whole world the other way, and is refused as too many tiles.
  */
 export function tilesOfBox(box: Box, maxTiles: number = MAX_TILES): TilesResult {
   const { minLat, maxLat, minLon, maxLon } = box;
