@@ -16,7 +16,7 @@ today is in [phone.md](phone.md) and [server.md](server.md).
 - Phones download verified segments **by map tile** near their rides and match them with the
   same on-phone matcher as personal segments.
 
-## Phone (Room, version 8)
+## Phone (Room, version 9)
 
 ### `segments`: your own segments only
 
@@ -50,7 +50,7 @@ server's decision, or when Submit and Withdraw save the server's reply.
 | `path` | TEXT | no | never changes for this id |
 | `distanceMeters` | REAL | no | |
 | `sport` | TEXT | no | |
-| `minLat`, `maxLat`, `minLon`, `maxLon` | REAL | no | its box |
+| `minLatitude`, `maxLatitude`, `minLongitude`, `maxLongitude` | REAL | no | its box |
 | `version` | INTEGER | no | goes up on each name change |
 | `verifiedAt` | INTEGER | no | |
 | `updatedAt` | INTEGER | no | |

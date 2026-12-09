@@ -3,8 +3,8 @@
 The app's own database on the phone: a single SQLite file, `activity_stats.db`, managed by Room.
 Every screen reads from it; the cloud is a copy kept in step by sync (see [server.md](server.md)).
 
-**Current version: 8.** Version 8 laid the tables for synced and public segments; what uses
-them, slice by slice, is in [segments.md](segments.md).
+**Current version: 9.** Version 8 laid the tables for synced and public segments; what uses
+them, slice by slice, is in [segments.md](segments.md). Version 9 named the box columns in full.
 
 Source of truth for this page:
 `app/src/main/java/com/danielbrog/activitystats/data/Entities.kt` (tables), `SyncState.kt` and
@@ -60,7 +60,7 @@ User data. Synced (summary to DynamoDB, points to S3 as a track file).
 | `deletedAt` | INTEGER | yes | | soft delete |
 | `syncState` | TEXT | no | `'LOCAL_ONLY'` | `LOCAL_ONLY` (no account) · `PENDING` (waiting to upload) · `SYNCED` · `FAILED` (server refused it) |
 | `trackUploaded` | INTEGER (bool) | no | `0` | the track file is in the cloud; uploaded once, since a finished ride's points never change |
-| `minLat`, `maxLat`, `minLon`, `maxLon` | REAL | yes | | box around the kept fixes, for segment matching; null while recording, with no kept fixes, or saved before version 7 |
+| `minLatitude`, `maxLatitude`, `minLongitude`, `maxLongitude` | REAL | yes | | box around the kept fixes, for segment matching; null while recording, with no kept fixes, or saved before version 7 |
 
 Indexes: `endedAt`, `startedAt`.
 
@@ -149,7 +149,7 @@ it no longer lists.
 | `path` | TEXT | no | never changes for this id |
 | `distanceMeters` | REAL | no | |
 | `sport` | TEXT | no | as for `segments` |
-| `minLat`, `maxLat`, `minLon`, `maxLon` | REAL | no | its box |
+| `minLatitude`, `maxLatitude`, `minLongitude`, `maxLongitude` | REAL | no | its box |
 | `version` | INTEGER | no | |
 | `verifiedAt`, `updatedAt` | INTEGER | no | |
 | `cachedAt` | INTEGER | no | when last downloaded, for clearing out old ones |
@@ -186,7 +186,7 @@ efforts on verified segments, keeping only those on deleted personal segments.)
 ## Migration history
 
 All migrations are automatic (Room works them out from the saved schemas). `MigrationTest`
-runs 6 → 7, 7 → 8 and the whole chain 1 → 8 against real saved schemas.
+runs 6 → 7, 7 → 8, 8 → 9 and the whole chain 1 → 9 against real saved schemas.
 
 | Version | Change |
 |---|---|
@@ -196,8 +196,9 @@ runs 6 → 7, 7 → 8 and the whole chain 1 → 8 against real saved schemas.
 | 4 | adds `track_points.segment` for manual pauses (existing points get 0) |
 | 5 | adds `activities.trackUploaded` for cloud sync (existing rides get false) |
 | 6 | renames `track_points.segment` to `stretch` (values kept), freeing "segment" for road segments |
-| 7 | adds `segments` and `segment_efforts`, and each ride's box (`activities.minLat` and so on) |
+| 7 | adds `segments` and `segment_efforts`, and each ride's box (`activities.minLat` and so on; renamed in 9) |
 | 8 | `segments` gains `sport` (existing ones become ride segments), `status` (`PRIVATE`) and review fields; adds `verified_segments` and `catalog_tiles` |
+| 9 | renames the box columns of `activities` and `verified_segments` to `minLatitude`, `maxLatitude`, `minLongitude`, `maxLongitude` (values kept) |
 
 ### Making a change
 

@@ -125,8 +125,8 @@ class SegmentRepositoryTest {
     fun finishingARideStoresItsBox() = runBlocking {
         rideAlong("a", 1_000_000L)
         val ride = rides.getActivity("a")!!
-        assertEquals(latitude0, ride.minLat!!, 1e-9)
-        assertEquals(latitude0 + 2_000.0 / perDegLatitude, ride.maxLat!!, 1e-6)
+        assertEquals(latitude0, ride.minLatitude!!, 1e-9)
+        assertEquals(latitude0 + 2_000.0 / perDegLatitude, ride.maxLatitude!!, 1e-6)
     }
 
     @Test
