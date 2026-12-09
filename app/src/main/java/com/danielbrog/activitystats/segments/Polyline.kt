@@ -13,15 +13,15 @@ object Polyline {
     private const val SCALE = 1e5
 
     fun encode(points: List<RoutePoint>): String = buildString {
-        var lastLat = 0L
-        var lastLon = 0L
+        var lastLatitudeE5 = 0L
+        var lastLongitudeE5 = 0L
         for (p in points) {
-            val lat = (p.latitude * SCALE).roundToLong()
-            val lon = (p.longitude * SCALE).roundToLong()
-            writeNumber(lat - lastLat)
-            writeNumber(lon - lastLon)
-            lastLat = lat
-            lastLon = lon
+            val latitudeE5 = (p.latitude * SCALE).roundToLong()
+            val longitudeE5 = (p.longitude * SCALE).roundToLong()
+            writeNumber(latitudeE5 - lastLatitudeE5)
+            writeNumber(longitudeE5 - lastLongitudeE5)
+            lastLatitudeE5 = latitudeE5
+            lastLongitudeE5 = longitudeE5
         }
     }
 
@@ -29,8 +29,8 @@ object Polyline {
     fun decode(encoded: String): List<RoutePoint> {
         val points = mutableListOf<RoutePoint>()
         var index = 0
-        var lat = 0L
-        var lon = 0L
+        var latitudeE5 = 0L
+        var longitudeE5 = 0L
         fun readNumber(): Long {
             var result = 0L
             var shift = 0
@@ -46,9 +46,9 @@ object Polyline {
             return if (result and 1L != 0L) (result shr 1).inv() else result shr 1
         }
         while (index < encoded.length) {
-            lat += readNumber()
-            lon += readNumber()
-            points += RoutePoint(lat / SCALE, lon / SCALE)
+            latitudeE5 += readNumber()
+            longitudeE5 += readNumber()
+            points += RoutePoint(latitudeE5 / SCALE, longitudeE5 / SCALE)
         }
         return points
     }

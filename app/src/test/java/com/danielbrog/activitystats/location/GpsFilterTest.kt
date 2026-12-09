@@ -7,17 +7,17 @@ import org.junit.Test
 class GpsFilterTest {
 
     // About 1.11 m of latitude per 0.00001 degrees.
-    private val baseLat = 43.653226
-    private val baseLon = -79.383184
-    private val metresPerDegreeLat = 111_195.0
+    private val baseLatitude = 43.653226
+    private val baseLongitude = -79.383184
+    private val metresPerDegreeLatitude = 111_195.0
 
     private var seq = 0
 
     private fun fix(northMeters: Double = 0.0, accuracy: Float? = 5f, speed: Float? = 0f) = GpsData(
         seq = ++seq,
         timeMillis = seq * 1_000L,
-        latitude = baseLat + northMeters / metresPerDegreeLat,
-        longitude = baseLon,
+        latitude = baseLatitude + northMeters / metresPerDegreeLatitude,
+        longitude = baseLongitude,
         accuracyMeters = accuracy,
         speedMps = speed,
     )

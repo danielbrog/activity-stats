@@ -9,14 +9,14 @@ import org.junit.Test
 
 class SpeedSeriesTest {
 
-    private val metresPerDegreeLat = 111_195.0
+    private val metresPerDegreeLatitude = 111_195.0
     private var seq = 0
 
     private fun fix(second: Int, northMeters: Double, speed: Float? = null, status: FixStatus = FixStatus.Kept) =
         GpsData(
             seq = ++seq,
             timeMillis = second * 1_000L,
-            latitude = 43.65 + northMeters / metresPerDegreeLat,
+            latitude = 43.65 + northMeters / metresPerDegreeLatitude,
             longitude = -79.38,
             accuracyMeters = 5f,
             speedMps = speed,

@@ -10,13 +10,13 @@ import org.junit.Test
 class BestEffortsTest {
 
     // Geo.distanceMeters uses this Earth radius, so northward steps come out exact.
-    private val metresPerDegreeLat = 111_195.0
+    private val metresPerDegreeLatitude = 111_195.0
     private var seq = 0
 
     private fun fix(millis: Long, northMeters: Double, status: FixStatus = FixStatus.Kept) = GpsData(
         seq = ++seq,
         timeMillis = millis,
-        latitude = 43.65 + northMeters / metresPerDegreeLat,
+        latitude = 43.65 + northMeters / metresPerDegreeLatitude,
         longitude = -79.38,
         accuracyMeters = 5f,
         speedMps = null,

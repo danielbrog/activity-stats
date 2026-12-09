@@ -15,17 +15,21 @@ class GpxWriterTest {
     private val start = 1_794_060_185_000L
     private var seq = 0
 
-    private fun fix(second: Int, lat: Double = 43.65, altitude: Double? = 120.0, status: FixStatus = FixStatus.Kept) =
-        GpsData(
-            seq = ++seq,
-            timeMillis = start + second * 1_000L,
-            latitude = lat,
-            longitude = -79.38,
-            accuracyMeters = 5f,
-            speedMps = 5f,
-            status = status,
-            altitudeMeters = altitude,
-        )
+    private fun fix(
+        second: Int,
+        latitude: Double = 43.65,
+        altitude: Double? = 120.0,
+        status: FixStatus = FixStatus.Kept,
+    ) = GpsData(
+        seq = ++seq,
+        timeMillis = start + second * 1_000L,
+        latitude = latitude,
+        longitude = -79.38,
+        accuracyMeters = 5f,
+        speedMps = 5f,
+        status = status,
+        altitudeMeters = altitude,
+    )
 
     private fun gpx(fixes: List<GpsData>, title: String = "Morning Ride", type: String = ActivityType.RIDE) =
         GpxWriter.toGpx(title, type, start, fixes)
@@ -46,10 +50,10 @@ class GpxWriterTest {
     fun writesOnlyKeptPointsInOrder() {
         val text = gpx(
             listOf(
-                fix(0, lat = 43.1),
-                fix(1, lat = 43.2, status = FixStatus.DroppedAccuracy),
-                fix(2, lat = 43.3, status = FixStatus.DroppedStationary),
-                fix(3, lat = 43.4),
+                fix(0, latitude = 43.1),
+                fix(1, latitude = 43.2, status = FixStatus.DroppedAccuracy),
+                fix(2, latitude = 43.3, status = FixStatus.DroppedStationary),
+                fix(3, latitude = 43.4),
             ),
         )
         assertEquals(2, Regex("<trkpt ").findAll(text).count())

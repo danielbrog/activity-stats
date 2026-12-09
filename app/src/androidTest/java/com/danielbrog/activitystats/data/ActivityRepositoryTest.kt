@@ -25,12 +25,12 @@ class ActivityRepositoryTest {
     private lateinit var repo: ActivityRepository
 
     private val start = 1_793_000_000_000L
-    private val metresPerDegreeLat = 111_195.0
+    private val metresPerDegreeLatitude = 111_195.0
 
     private fun fix(seq: Int, northMeters: Double, status: FixStatus = FixStatus.Kept) = GpsData(
         seq = seq,
         timeMillis = start + seq * 1_000L,
-        latitude = 43.65 + northMeters / metresPerDegreeLat,
+        latitude = 43.65 + northMeters / metresPerDegreeLatitude,
         longitude = -79.38,
         accuracyMeters = 5f,
         speedMps = 3f,

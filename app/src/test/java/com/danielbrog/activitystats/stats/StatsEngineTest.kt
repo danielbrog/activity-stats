@@ -9,9 +9,9 @@ import org.junit.Test
 
 class StatsEngineTest {
 
-    private val baseLat = 43.653226
-    private val baseLon = -79.383184
-    private val metresPerDegreeLat = 111_195.0
+    private val baseLatitude = 43.653226
+    private val baseLongitude = -79.383184
+    private val metresPerDegreeLatitude = 111_195.0
     private val start = 1_000_000L
     private var seq = 0
 
@@ -20,8 +20,8 @@ class StatsEngineTest {
         GpsData(
             seq = ++seq,
             timeMillis = start + second * 1_000L,
-            latitude = baseLat + northMeters / metresPerDegreeLat,
-            longitude = baseLon,
+            latitude = baseLatitude + northMeters / metresPerDegreeLatitude,
+            longitude = baseLongitude,
             accuracyMeters = 5f,
             speedMps = speed,
             status = status,

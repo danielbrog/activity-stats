@@ -13,12 +13,15 @@ import org.junit.Test
 /** Picking part of a ride: a road north from the origin, a fix every 10 m and every second. */
 class SegmentSelectionTest {
 
-    private val lat0 = 43.65
-    private val lon0 = -79.38
-    private val perDegLat = 111_195.0
-    private val perDegLon = perDegLat * cos(Math.toRadians(lat0))
+    private val latitude0 = 43.65
+    private val longitude0 = -79.38
+    private val perDegLatitude = 111_195.0
+    private val perDegLongitude = perDegLatitude * cos(Math.toRadians(latitude0))
 
-    private fun at(east: Double, north: Double) = RoutePoint(lat0 + north / perDegLat, lon0 + east / perDegLon)
+    private fun at(east: Double, north: Double) = RoutePoint(
+        latitude0 + north / perDegLatitude,
+        longitude0 + east / perDegLongitude,
+    )
 
     /** Fix [i] is [i] × 10 m north, at second [i] plus any [waits] (fix index to seconds) before it. */
     private fun ride(
@@ -45,7 +48,7 @@ class SegmentSelectionTest {
 
     @Test
     fun droppedFixesAreLeftOut() {
-        val fixes = ride(11) + GpsData(99, 99_000L, lat0, lon0 + 1.0, 5f, 10f, FixStatus.DroppedAccuracy)
+        val fixes = ride(11) + GpsData(99, 99_000L, latitude0, longitude0 + 1.0, 5f, 10f, FixStatus.DroppedAccuracy)
         assertEquals(11, SegmentSelection(fixes).kept.size)
     }
 
