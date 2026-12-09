@@ -1,4 +1,4 @@
-import type { LatLon } from './polyline';
+import type { GeoPoint } from './polyline';
 
 /**
  * Geohash cells and the catalogue's tiles. The exact rule is written out in
@@ -38,18 +38,23 @@ function cellIndex(value: number, min: number, max: number, bits: number): numbe
 }
 
 /** Longitude takes the first bit and every other one after it, so it gets the odd one out. */
-const lonBitsOf = (length: number) => Math.ceil((5 * length) / 2);
-const latBitsOf = (length: number) => Math.floor((5 * length) / 2);
+const longitudeBitsOf = (length: number) => Math.ceil((5 * length) / 2);
+const latitudeBitsOf = (length: number) => Math.floor((5 * length) / 2);
 
-/** The name of the cell with longitude index [ix] and latitude index [iy]: bits interleaved, lon first. */
-function nameOf(ix: number, iy: number, length: number): string {
-  let lonLeft = lonBitsOf(length);
-  let latLeft = latBitsOf(length);
+/**
+ * The name of the cell with longitude index [longitudeIndex] and latitude index
+ * [latitudeIndex]: bits interleaved, longitude first.
+ */
+function nameOf(longitudeIndex: number, latitudeIndex: number, length: number): string {
+  let longitudeBitsLeft = longitudeBitsOf(length);
+  let latitudeBitsLeft = latitudeBitsOf(length);
   let name = '';
   let group = 0;
   for (let bit = 0; bit < 5 * length; bit++) {
-    const fromLon = bit % 2 === 0;
-    const b = fromLon ? Math.floor(ix / 2 ** --lonLeft) % 2 : Math.floor(iy / 2 ** --latLeft) % 2;
+    const fromLongitude = bit % 2 === 0;
+    const b = fromLongitude
+      ? Math.floor(longitudeIndex / 2 ** --longitudeBitsLeft) % 2
+      : Math.floor(latitudeIndex / 2 ** --latitudeBitsLeft) % 2;
     group = group * 2 + b;
     if (bit % 5 === 4) {
       name += BASE32[group];
@@ -59,16 +64,17 @@ function nameOf(ix: number, iy: number, length: number): string {
   return name;
 }
 
-const isLat = (v: number) => Number.isFinite(v) && v >= -90 && v <= 90;
-const isLon = (v: number) => Number.isFinite(v) && v >= -180 && v <= 180;
+const isLatitude = (v: number) => Number.isFinite(v) && v >= -90 && v <= 90;
+const isLongitude = (v: number) => Number.isFinite(v) && v >= -180 && v <= 180;
 
 /** The standard geohash of a point, [length] characters long (1 to [MAX_LENGTH]). */
-export function encodeGeohash(lat: number, lon: number, length: number): string {
+export function encodeGeohash(latitude: number, longitude: number, length: number): string {
   if (!Number.isInteger(length) || length < 1 || length > MAX_LENGTH) {
     throw new RangeError(`Geohash length must be 1 to ${MAX_LENGTH}`);
   }
-  if (!isLat(lat) || !isLon(lon)) throw new RangeError('Not a coordinate');
-  return nameOf(cellIndex(lon, -180, 180, lonBitsOf(length)), cellIndex(lat, -90, 90, latBitsOf(length)), length);
+  if (!isLatitude(latitude) || !isLongitude(longitude)) throw new RangeError('Not a coordinate');
+  const longitudeIndex = cellIndex(longitude, -180, 180, longitudeBitsOf(length));
+  return nameOf(longitudeIndex, cellIndex(latitude, -90, 90, latitudeBitsOf(length)), length);
 }
 
 export type TilesResult =
@@ -86,12 +92,14 @@ export const MARGIN_DEGREES = 0.0005;
  * equator, clamped to the world. The square is far smaller than a tile, so the tiles its
  * corners are in are every tile it touches.
  */
-export function marginCorners({ lat, lon }: LatLon): LatLon[] {
-  const cos = Math.max(Math.cos(((Math.abs(lat) + MARGIN_DEGREES) * Math.PI) / 180), 0.01);
-  const dLon = MARGIN_DEGREES / cos;
-  const lats = [Math.max(lat - MARGIN_DEGREES, -90), Math.min(lat + MARGIN_DEGREES, 90)];
-  const lons = [Math.max(lon - dLon, -180), Math.min(lon + dLon, 180)];
-  return lats.flatMap((cLat) => lons.map((cLon) => ({ lat: cLat, lon: cLon })));
+export function marginCorners({ latitude, longitude }: GeoPoint): GeoPoint[] {
+  const cos = Math.max(Math.cos(((Math.abs(latitude) + MARGIN_DEGREES) * Math.PI) / 180), 0.01);
+  const marginLongitude = MARGIN_DEGREES / cos;
+  const latitudes = [Math.max(latitude - MARGIN_DEGREES, -90), Math.min(latitude + MARGIN_DEGREES, 90)];
+  const longitudes = [Math.max(longitude - marginLongitude, -180), Math.min(longitude + marginLongitude, 180)];
+  return latitudes.flatMap((cornerLatitude) =>
+    longitudes.map((cornerLongitude) => ({ latitude: cornerLatitude, longitude: cornerLongitude })),
+  );
 }
 
 /**
@@ -100,12 +108,12 @@ export function marginCorners({ lat, lon }: LatLon): LatLon[] {
  * of any point of the segment has that fix's own tile among these, and the phone only has to
  * ask for the tile of each fix.
  */
-export function tilesOfPoints(points: readonly LatLon[], maxTiles: number = MAX_TILES): TilesResult {
+export function tilesOfPoints(points: readonly GeoPoint[], maxTiles: number = MAX_TILES): TilesResult {
   if (points.length === 0) return { ok: false, reason: 'bad_point' };
   const tiles = new Set<string>();
   for (const point of points) {
-    if (!isLat(point.lat) || !isLon(point.lon)) return { ok: false, reason: 'bad_point' };
-    for (const corner of marginCorners(point)) tiles.add(encodeGeohash(corner.lat, corner.lon, TILE_LENGTH));
+    if (!isLatitude(point.latitude) || !isLongitude(point.longitude)) return { ok: false, reason: 'bad_point' };
+    for (const corner of marginCorners(point)) tiles.add(encodeGeohash(corner.latitude, corner.longitude, TILE_LENGTH));
     if (tiles.size > maxTiles) return { ok: false, reason: 'too_many_tiles' };
   }
   return { ok: true, tiles: [...tiles].sort() };

@@ -238,8 +238,8 @@ rule above.
 
 **A segment's tiles** (only the server works them out): for each point of the segment's
 decoded line, the tiles of the four corners of a small square round it, each tile once, sorted
-(`tilesOfPoints`). The square reaches 0.0005° of latitude and 0.0005° ÷ cos(|lat| + 0.0005°)
-of longitude each way, the cosine at least 0.01, clamped to ±90 / ±180: over 55 m everywhere.
+(`tilesOfPoints`). The square reaches 0.0005° of latitude and
+0.0005° ÷ cos(|latitude| + 0.0005°) of longitude each way, the cosine at least 0.01, clamped to ±90 / ±180: over 55 m everywhere.
 It is far smaller than a tile, so its corners' tiles are every tile it touches. A ride only
 matches a segment by passing within 25 m of its points, so the tile of such a fix is always
 among these, even when the fix is across a tile edge from the segment. Tiles a straight stretch

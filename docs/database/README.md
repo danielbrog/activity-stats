@@ -51,6 +51,9 @@ account at the next sign-in.
 
 - Times are epoch milliseconds, UTC. Units are raw (metres, m/s, ms); conversion is only in the UI.
 - Ids are UUIDs made on the phone and are the same on the phone and in the cloud.
+- Names use full words (`latitude`, `longitude`, `distanceMeters`), and new fields do too. The
+  short `lat` and `lon` survive only as keys of the stored track file (old app versions read it;
+  see server.md) and as GPX attributes (the GPX standard).
 - The server never trusts the phone for who the user is: it takes the user from the verified
   sign-in token.
 

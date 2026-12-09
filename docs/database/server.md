@@ -100,8 +100,10 @@ Unfinished multipart uploads are cleaned up after a day.
 | `status` | the noise filter's decision; every fix is kept, dropped ones included |
 | `stretch` | the part between manual pauses |
 
-Names are short because a long ride has tens of thousands of fixes. GPX stays an export format
-only: it carries just the kept points, without accuracy or status.
+Names are short because a long ride has tens of thousands of fixes. `lat` and `lon` are fixed:
+old app versions read these files, so they are never renamed, though the phone's own names are
+`latitude` and `longitude`. GPX stays an export format only: it carries just the kept points,
+without accuracy or status.
 
 **Uploads and downloads:** the phone sends the track to `PUT /activities/{id}/track` as the
 request body. The Lambda checks it before anything is stored: at most 1 MB gzipped (about
