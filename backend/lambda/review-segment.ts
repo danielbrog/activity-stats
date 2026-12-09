@@ -6,18 +6,12 @@ import {
 import { DynamoDBDocumentClient, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { reviewKey, segmentItemToApi, segmentKey } from './segment';
-import { ApiEvent, ApiResult, error, json, pathIdOf, requireEnv, userIdOf } from './shared';
+import { ApiEvent, ApiResult, error, json, pathIdOf, requireEnv, TRANSIENT_CANCELLATIONS, userIdOf } from './shared';
 import { claimDaily, dailyLimitReached, EDITS, SUBMITS } from './usage';
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const TABLE = requireEnv('SEGMENTS_TABLE_NAME');
 const USAGE_TABLE = requireEnv('USAGE_TABLE_NAME');
-
-/**
- * Why DynamoDB may cancel a transaction for a moment (a double tap, or a rename syncing at the
- * same time): a normal race, answered with a 503 to retry rather than an error that alarms.
- */
-const TRANSIENT = ['TransactionConflict', 'ThrottlingError', 'ProvisionedThroughputExceeded'];
 
 /**
  * POST /segments/{id}/submit and POST /segments/{id}/withdraw, for the signed-in user's own
@@ -96,7 +90,7 @@ async function submit(userId: string, segmentId: string): Promise<ApiResult> {
     const [segment, review] = e.CancellationReasons ?? [];
     if (segment?.Code === 'ConditionalCheckFailed') return error(404, 'Segment not found');
     if (review?.Code === 'ConditionalCheckFailed') return refused(review.Item, 'SUBMITTED');
-    if ([segment, review].some((r) => r?.Code && TRANSIENT.includes(r.Code))) return error(503, 'Try again');
+    if ([segment, review].some((r) => r?.Code && TRANSIENT_CANCELLATIONS.includes(r.Code))) return error(503, 'Try again');
     throw e;
   }
   return json(200, segmentItemToApi({ sk, status: 'SUBMITTED', submittedAt: now, syncedAt: now }));

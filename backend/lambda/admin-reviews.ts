@@ -1,7 +1,22 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
-import { reviewSegmentIdOf, segmentKey } from './segment';
-import { ApiEvent, ApiResult, decodeCursor, encodeCursor, requireEnv, userIdOf } from './shared';
+import { randomUUID } from 'node:crypto';
+import { ConditionalCheckFailedException, DynamoDBClient, TransactionCanceledException } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
+import { FILING_MESSAGES, fileSegment, PublicFields, tileRowOf, verifiedRowOf } from './filing';
+import { decideApprove, decideReject, Decision, Item, Refusal, SeenForApprove } from './review';
+import { MAX_NAME_LENGTH, reviewKey, reviewSegmentIdOf, segmentKey } from './segment';
+import {
+  ApiEvent,
+  ApiResult,
+  decodeCursor,
+  encodeCursor,
+  isTransientError,
+  pathIdOf,
+  pathUserIdOf,
+  requireEnv,
+  TRANSIENT_CANCELLATIONS,
+  userIdOf,
+} from './shared';
 
 /**
  * The admin routes (see docs/database/server.md, "The admin review queue"). Only the admin
@@ -15,6 +30,8 @@ import { ApiEvent, ApiResult, decodeCursor, encodeCursor, requireEnv, userIdOf }
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const TABLE = requireEnv('SEGMENTS_TABLE_NAME');
+const VERIFIED_TABLE = requireEnv('VERIFIED_SEGMENTS_TABLE_NAME');
+const TILES_TABLE = requireEnv('PUBLIC_TILES_TABLE_NAME');
 
 /** Reviews per page; also bounds the segment reads one page makes at once. */
 export const PAGE_SIZE = 25;
@@ -36,10 +53,15 @@ const adminJson = (statusCode: number, body: unknown): ApiResult => ({
 const adminError = (statusCode: number, message: string) => adminJson(statusCode, { error: message });
 
 export const handler = async (event: ApiEvent): Promise<ApiResult> => {
-  if (!userIdOf(event)) return adminError(401, 'Not signed in');
+  const adminId = userIdOf(event);
+  if (!adminId) return adminError(401, 'Not signed in');
   switch (event.routeKey) {
     case 'GET /admin/reviews':
       return listReviews(event);
+    case 'POST /admin/reviews/{userId}/{id}/approve':
+      return approve(event, adminId);
+    case 'POST /admin/reviews/{userId}/{id}/reject':
+      return reject(event, adminId);
     default:
       return adminError(404, 'No such route');
   }
@@ -108,9 +130,11 @@ async function toQueueItem(review: QueuedReview): Promise<Record<string, unknown
     new GetCommand({ TableName: TABLE, Key: { userId, sk: segmentKey(segmentId) }, ConsistentRead: true }),
   );
   if (!segment) return null;
-  const picked = Object.fromEntries(SEGMENT_FIELDS.filter((f) => f in segment).map((f) => [f, segment[f]]));
-  return { userId, segmentId, ...picked, submittedAt, ...duplicate };
+  return { userId, segmentId, ...segmentFieldsOf(segment), submittedAt, ...duplicate };
 }
+
+const segmentFieldsOf = (segment: Record<string, unknown>) =>
+  Object.fromEntries(SEGMENT_FIELDS.filter((f) => f in segment).map((f) => [f, segment[f]]));
 
 /**
  * The queue index's start key, rebuilt from exactly its four attributes, or undefined if the
@@ -125,4 +149,237 @@ function queueKeyOf(value: Record<string, unknown> | undefined): Record<string, 
   if (typeof userId !== 'string' || userId.length === 0 || userId.length > 128) return undefined;
   if (!reviewSegmentIdOf(sk)) return undefined;
   return { queue, submittedAt, userId, sk };
+}
+
+/** A note longer than this (in characters, not UTF-16 units) is refused. */
+export const MAX_NOTE_LENGTH = 500;
+
+const isTime = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+
+/**
+ * The rider and segment an admin path names, the request body as an object, or a 400. The
+ * `{userId}` is the target, never the caller.
+ */
+type ParsedRequest = { ok: true; userId: string; segmentId: string; data: Record<string, unknown> } | { ok: false; reply: ApiResult };
+
+function requestOf(event: ApiEvent): ParsedRequest {
+  const bad = (message: string): ParsedRequest => ({ ok: false, reply: adminError(400, message) });
+  const userId = pathUserIdOf(event);
+  const segmentId = pathIdOf(event);
+  if (!userId || !segmentId) return bad('Invalid id');
+  if (!event.body) return bad('Missing body');
+  try {
+    const text = event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body;
+    const data: unknown = JSON.parse(text);
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) return bad('Body must be a JSON object');
+    return { ok: true, userId, segmentId, data: data as Record<string, unknown> };
+  } catch {
+    return bad('Body is not valid JSON');
+  }
+}
+
+/**
+ * A reject note as stored and compared: tabs and line breaks become spaces, other control and
+ * format characters (zero-width and direction marks, emoji joiners too) and lone surrogates
+ * (stored as U+FFFD, so a retry would no longer match) are dropped, then it is trimmed. Null when it isn't text, or is empty or over [MAX_NOTE_LENGTH] characters after that.
+ */
+export function cleanNote(note: unknown): string | null {
+  if (typeof note !== 'string') return null;
+  const cleaned = note
+    .replace(/[\t\n\r\u2028\u2029]/g, ' ')
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, '')
+    .trim();
+  const length = [...cleaned].length;
+  return length > 0 && length <= MAX_NOTE_LENGTH ? cleaned : null;
+}
+
+/** What a decided review's reply carries: an allow-list over the review item. */
+const DECIDED_FIELDS = ['status', 'submittedAt', 'decidedAt', 'verifiedSegmentId', 'reviewNote'] as const;
+
+/**
+ * The 200 for a decided review, from the item as written or as stored: so a retry, or a second
+ * admin's approve that lost the race, gets the same body as the first.
+ */
+function decided(review: Record<string, unknown>): ApiResult {
+  return adminJson(200, Object.fromEntries(DECIDED_FIELDS.filter((f) => f in review).map((f) => [f, review[f]])));
+}
+
+/**
+ * A refusal's reply. 410 echoes nothing. A 409 carries `current`: the segment's queue fields
+ * when the segment changed, otherwise the review's status and submission time. Never `path`.
+ */
+function refused(refusal: Refusal, review: Item, segment: Item): ApiResult {
+  const { status, reason, message } = refusal;
+  if (status === 410) return adminJson(410, { error: message, reason });
+  const segmentReason = reason === 'segment_deleted' || reason === 'segment_changed';
+  const current = segmentReason ? segmentFieldsOf(segment ?? {}) : reviewCurrentOf(review ?? {});
+  return adminJson(409, { error: message, reason, current });
+}
+
+const reviewCurrentOf = (review: Record<string, unknown>) => ({
+  ...(typeof review.status === 'string' ? { reviewStatus: review.status } : {}),
+  ...('submittedAt' in review ? { submittedAt: review.submittedAt } : {}),
+});
+
+/** A decision after a failed write: the work done (200), a refusal, or a race to retry (503). */
+function afterFailedWrite(decision: Decision, review: Item, segment: Item): ApiResult {
+  if (decision.kind === 'refuse') return refused(decision, review, segment);
+  if (decision.kind === 'already_done' && review) return decided(review);
+  return adminError(503, 'Try again');
+}
+
+/** The item DynamoDB hands back with a failed condition, in its raw form; undefined if none. */
+const itemOf = (raw: Parameters<typeof unmarshall>[0] | undefined): Item => (raw ? unmarshall(raw) : undefined);
+
+const get = async (userId: string, sk: string): Promise<Item> =>
+  (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, sk }, ConsistentRead: true }))).Item;
+
+/**
+ * POST /admin/reviews/{userId}/{id}/approve, body `{ submittedAt, updatedAt, name,
+ * distanceMeters }` as the queue showed them. Files the segment in the public catalogue: one
+ * transaction makes the review PUBLIC, checks the segment is still as seen, and puts the
+ * verified row and its tile rows. Safe to retry. See docs/database/segments.md.
+ */
+async function approve(event: ApiEvent, adminId: string): Promise<ApiResult> {
+  const request = requestOf(event);
+  if (!request.ok) return request.reply;
+  const { userId, segmentId, data } = request;
+  const { submittedAt, updatedAt, name, distanceMeters } = data;
+  if (!isTime(submittedAt)) return adminError(400, 'Invalid submittedAt');
+  if (!isTime(updatedAt)) return adminError(400, 'Invalid updatedAt');
+  if (typeof name !== 'string' || name.length === 0 || name.length > MAX_NAME_LENGTH) return adminError(400, 'Invalid name');
+  if (typeof distanceMeters !== 'number' || !Number.isFinite(distanceMeters) || distanceMeters <= 0) {
+    return adminError(400, 'Invalid distanceMeters');
+  }
+  const seen: SeenForApprove = { submittedAt, updatedAt, name, distanceMeters };
+
+  const [reviewRead, segmentRead] = await Promise.all([get(userId, reviewKey(segmentId)), get(userId, segmentKey(segmentId))]);
+  const decision = decideApprove(reviewRead, segmentRead, seen);
+  if (decision.kind === 'refuse') return refused(decision, reviewRead, segmentRead);
+  if (decision.kind === 'already_done' && reviewRead) return decided(reviewRead);
+  // Proceed means both were read, with the name and length seen and a sport that is text.
+  const { path, sport } = segmentRead as { path: unknown; sport: string };
+
+  const filing = fileSegment(path);
+  if (!filing.ok) return adminJson(422, { error: FILING_MESSAGES[filing.reason], reason: filing.reason });
+  const segment: PublicFields = { name, path: path as string, distanceMeters, sport };
+
+  const now = Date.now();
+  const verifiedSegmentId = randomUUID();
+  const verified = verifiedRowOf(segment, {
+    verifiedSegmentId,
+    sourceUserId: userId,
+    sourceSegmentId: segmentId,
+    tiles: filing.tiles,
+    adminId,
+    now,
+  });
+  try {
+    await db.send(
+      new TransactWriteCommand({
+        // The review and segment first: a cancellation's reasons come in this order.
+        TransactItems: [
+          {
+            Update: {
+              TableName: TABLE,
+              Key: { userId, sk: reviewKey(segmentId) },
+              UpdateExpression:
+                'SET #status = :public, decidedAt = :now, decidedBy = :admin, verifiedSegmentId = :verified, syncedAt = :now REMOVE queue',
+              ConditionExpression: '#status = :submitted AND submittedAt = :submittedAt',
+              ExpressionAttributeNames: { '#status': 'status' },
+              ExpressionAttributeValues: {
+                ':public': 'PUBLIC',
+                ':submitted': 'SUBMITTED',
+                ':submittedAt': submittedAt,
+                ':now': now,
+                ':admin': adminId,
+                ':verified': verifiedSegmentId,
+              },
+              ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+            },
+          },
+          {
+            // The same checks as decideApprove; deletedAt is stored as null on a live segment.
+            // path and sport aren't checked: PUT /segments never changes them (put-segment.ts).
+            ConditionCheck: {
+              TableName: TABLE,
+              Key: { userId, sk: segmentKey(segmentId) },
+              ConditionExpression:
+                'attribute_exists(sk) AND (attribute_not_exists(deletedAt) OR attribute_type(deletedAt, :null)) ' +
+                'AND updatedAt = :updatedAt AND #name = :name AND distanceMeters = :distance',
+              ExpressionAttributeNames: { '#name': 'name' },
+              ExpressionAttributeValues: { ':null': 'NULL', ':updatedAt': updatedAt, ':name': name, ':distance': distanceMeters },
+              ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+            },
+          },
+          { Put: { TableName: VERIFIED_TABLE, Item: verified, ConditionExpression: 'attribute_not_exists(segmentId)' } },
+          ...filing.tiles.map((tile) => ({
+            Put: { TableName: TILES_TABLE, Item: tileRowOf(verified, tile), ConditionExpression: 'attribute_not_exists(tile)' },
+          })),
+        ],
+      }),
+    );
+  } catch (e) {
+    if (!(e instanceof TransactionCanceledException)) {
+      if (isTransientError(e)) return adminError(503, 'Try again');
+      throw e;
+    }
+    const reasons = e.CancellationReasons ?? [];
+    const failed = (i: number) => reasons[i]?.Code === 'ConditionalCheckFailed';
+    if (failed(0) || failed(1)) {
+      // Decide again from what DynamoDB found; a failed item it doesn't return is gone.
+      const review = failed(0) ? itemOf(reasons[0].Item) : reviewRead;
+      const current = failed(1) ? itemOf(reasons[1].Item) : segmentRead;
+      return afterFailedWrite(decideApprove(review, current, seen), review, current);
+    }
+    if (reasons.some((r) => r?.Code && TRANSIENT_CANCELLATIONS.includes(r.Code))) return adminError(503, 'Try again');
+    // Not the cancellation itself: its reasons can hold the rider's items, and it would be logged.
+    throw new Error(`Approve transaction cancelled: ${reasons.map((r) => r?.Code ?? '?').join(', ')}`);
+  }
+  return decided({ status: 'PUBLIC', submittedAt, decidedAt: now, verifiedSegmentId });
+}
+
+/**
+ * POST /admin/reviews/{userId}/{id}/reject, body `{ submittedAt, note }`. One conditional
+ * update; never reads the segment. The note is cleaned (`cleanNote`) before it is stored or
+ * compared, so a retry with the same text is a 200. See docs/database/segments.md.
+ */
+async function reject(event: ApiEvent, adminId: string): Promise<ApiResult> {
+  const request = requestOf(event);
+  if (!request.ok) return request.reply;
+  const { userId, segmentId, data } = request;
+  const { submittedAt } = data;
+  if (!isTime(submittedAt)) return adminError(400, 'Invalid submittedAt');
+  const note = cleanNote(data.note);
+  if (note === null) return adminError(400, 'Invalid note');
+
+  const now = Date.now();
+  try {
+    await db.send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { userId, sk: reviewKey(segmentId) },
+        UpdateExpression: 'SET #status = :rejected, decidedAt = :now, decidedBy = :admin, reviewNote = :note, syncedAt = :now REMOVE queue',
+        ConditionExpression: '#status = :submitted AND submittedAt = :submittedAt',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: {
+          ':rejected': 'REJECTED',
+          ':submitted': 'SUBMITTED',
+          ':submittedAt': submittedAt,
+          ':now': now,
+          ':admin': adminId,
+          ':note': note,
+        },
+        ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+      }),
+    );
+  } catch (e) {
+    if (e instanceof ConditionalCheckFailedException) {
+      const review = itemOf(e.Item);
+      return afterFailedWrite(decideReject(review, { submittedAt, note }), review, undefined);
+    }
+    if (isTransientError(e)) return adminError(503, 'Try again');
+    throw e;
+  }
+  return decided({ status: 'REJECTED', submittedAt, decidedAt: now, reviewNote: note });
 }

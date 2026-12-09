@@ -93,10 +93,11 @@ describe('AdminSite', () => {
       expect(findSingleResource('AWS::ApiGatewayV2::Api').resource.Properties.DisableExecuteApiEndpoint).not.toBe(true);
     });
 
-    test('refuses plain HTTP, only reads, caches nothing, and keeps the security headers', () => {
+    test('refuses plain HTTP, allows POST, caches nothing, and keeps the security headers', () => {
       const b = behavior();
       expect(b.ViewerProtocolPolicy).toBe('https-only');
-      expect(b.AllowedMethods).toEqual(['GET', 'HEAD']);
+      // Approve and reject are POSTs; CloudFront only offers all seven methods with POST.
+      expect([...b.AllowedMethods].sort()).toEqual(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']);
       expect(b.CachePolicyId).toBe(cloudfront.CachePolicy.CACHING_DISABLED.cachePolicyId);
       expect(b.OriginRequestPolicyId).toEqual({ Ref: findSingleResource('AWS::CloudFront::OriginRequestPolicy').id });
       expect(b.ResponseHeadersPolicyId).toEqual(config().DefaultCacheBehavior.ResponseHeadersPolicyId);

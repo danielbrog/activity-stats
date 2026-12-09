@@ -25,11 +25,18 @@ export type Decision =
   | Refusal;
 
 /** A Segments item as read, or undefined when there is none. */
-type Item = Record<string, unknown> | undefined;
+export type Item = Record<string, unknown> | undefined;
 
+/**
+ * Besides the times, the name and length the admin saw: a rider's save with the same
+ * `updatedAt` is still accepted (`put-segment.ts`), so the time alone can't prove the segment
+ * is unchanged, and both end up on the public row.
+ */
 export interface SeenForApprove {
   submittedAt: number;
   updatedAt: number;
+  name: string;
+  distanceMeters: number;
 }
 
 export interface SeenForReject {
@@ -62,7 +69,8 @@ const sameTime = (stored: unknown, seen: number) => Number.isSafeInteger(stored)
 
 /**
  * Approve: the review must still be the submission the admin saw and still waiting, and the
- * segment must be there, not deleted, and unchanged since. An approve already done is a 200.
+ * segment must be there, not deleted, and unchanged since (time, name and length), with a
+ * sport the public row can copy. An approve already done is a 200.
  */
 export function decideApprove(review: Item, segment: Item, seen: SeenForApprove): Decision {
   if (!review) return refuse('review_missing');
@@ -71,7 +79,14 @@ export function decideApprove(review: Item, segment: Item, seen: SeenForApprove)
   if (review.status !== 'SUBMITTED') return refuse('review_not_waiting');
   if (!segment) return refuse('segment_missing');
   if (segment.deletedAt !== null && segment.deletedAt !== undefined) return refuse('segment_deleted');
-  if (!sameTime(segment.updatedAt, seen.updatedAt)) return refuse('segment_changed');
+  if (
+    !sameTime(segment.updatedAt, seen.updatedAt) ||
+    segment.name !== seen.name ||
+    segment.distanceMeters !== seen.distanceMeters ||
+    typeof segment.sport !== 'string'
+  ) {
+    return refuse('segment_changed');
+  }
   return PROCEED;
 }
 

@@ -130,8 +130,10 @@ export class AdminSite extends Construct {
           origin: new HttpOrigin(props.apiDomainName),
           // Refused, not redirected: a token is never sent over plain HTTP first.
           viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
-          // Reads only for now; approve and reject will need POST.
-          allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD,
+          // Approve and reject are POSTs, and CloudFront's only set with POST is all seven
+          // methods. The others reach the API but match no route (404); the authorizer still
+          // gates every route.
+          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
           cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
           originRequestPolicy: toApi,
           responseHeadersPolicy: headers,

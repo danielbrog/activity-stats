@@ -38,6 +38,31 @@ export function pathIdOf(event: ApiEvent): string | null {
   return typeof id === 'string' && ID_PATTERN.test(id) ? id : null;
 }
 
+/**
+ * The {userId} from an admin path: the rider whose item is decided, never the caller. Rider
+ * ids are Cognito subs (UUIDs), so the same pattern as other ids; it keeps '#' out of keys.
+ */
+export function pathUserIdOf(event: ApiEvent): string | null {
+  const id = event.pathParameters?.userId;
+  return typeof id === 'string' && ID_PATTERN.test(id) ? id : null;
+}
+
+/**
+ * Why DynamoDB may cancel a transaction for a moment (a double tap, or another write to the
+ * same item at the same time): a normal race, answered with a 503 to retry rather than an
+ * error that alarms.
+ */
+export const TRANSIENT_CANCELLATIONS: readonly string[] = ['TransactionConflict', 'ThrottlingError', 'ProvisionedThroughputExceeded'];
+
+/** The same for a whole request: DynamoDB refused it for a moment, so a 503 to retry. */
+const TRANSIENT_ERRORS: readonly string[] = [
+  'TransactionConflictException',
+  'TransactionInProgressException',
+  'ProvisionedThroughputExceededException',
+  'ThrottlingException',
+];
+export const isTransientError = (e: unknown) => e instanceof Error && TRANSIENT_ERRORS.includes(e.name);
+
 /** The type a track file has, stored and sent. */
 export const TRACK_CONTENT_TYPE = 'application/gzip';
 

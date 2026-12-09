@@ -165,8 +165,9 @@ Resubmitting after `UNPUBLISHED` makes a new verified segment if approved.
 **Built so far:** `PUT /segments/{id}`, `GET /segments`, and submit and withdraw (without the
 duplicate check yet; see [server.md](server.md)). The phone syncs personal segments and their
 review results, and Settings → Public segments submits and withdraws (saving the reply's review
-at once, then asking for a sync). `GET /admin/reviews` lists the queue for admins. The rest
-come with the admin and catalogue slices.
+at once, then asking for a sync). `GET /admin/reviews` lists the queue for admins, and approve
+and reject decide a review (no site screen for them yet). The rest come with the admin and
+catalogue slices.
 
 | Route | Who | Work |
 |---|---|---|
@@ -175,7 +176,7 @@ come with the admin and catalogue slices.
 | `POST /segments/{id}/submit` | rider | Transaction: check `SEG#id` exists and isn't deleted; review → `SUBMITTED` with `queue`; run the duplicate check (later) |
 | `POST /segments/{id}/withdraw` | rider | Review `SUBMITTED` → `PRIVATE`, remove `queue` |
 | `GET /admin/reviews` | admin | Query `reviewQueue`, then fetch the `SEG#` items (consistent reads), 25 a page |
-| `POST /admin/reviews/{userId}/{id}/approve` | admin | Body `{ submittedAt, updatedAt }` as the queue showed them. Transaction: Put `VerifiedSegments` (new id, version 1); Put tile rows; review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED` with the same `submittedAt`, and the segment not deleted with the same `updatedAt` |
+| `POST /admin/reviews/{userId}/{id}/approve` | admin | Body `{ submittedAt, updatedAt, name, distanceMeters }` as the queue showed them. Transaction: review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED` with the same `submittedAt`, and the segment not deleted with the same `updatedAt`, `name` and `distanceMeters`; Put `VerifiedSegments` (new id, version 1); Put tile rows |
 | `POST /admin/reviews/{userId}/{id}/reject` | admin | Body `{ submittedAt, note }`. Review → `REJECTED` with `reviewNote`, remove `queue`; only if still `SUBMITTED` with the same `submittedAt` |
 | `PATCH /admin/verified/{id}` | admin | Name only: bump `version`, rewrite tile rows |
 | `POST /admin/verified/{id}/replace` | admin | Publish a corrected line as a new verified segment; set `replacedBy`; unpublish the old |
@@ -188,14 +189,18 @@ read, in this order, so a stale page never decides something the admin didn't se
 - Approve: review missing → 410 `review_missing`; `submittedAt` differs → 409
   `submission_changed`; review already `PUBLIC` → 200 (a retry); not `SUBMITTED` → 409
   `review_not_waiting`; segment missing → 410 `segment_missing`; deleted → 409
-  `segment_deleted`; `updatedAt` differs → 409 `segment_changed`; otherwise approve.
+  `segment_deleted`; `updatedAt`, `name` or `distanceMeters` differs (or it has no
+  `sport`) → 409 `segment_changed`
+  (a rider's save with the same `updatedAt` is accepted, so the time alone isn't enough);
+  otherwise approve.
 - Reject: review missing → 410; `submittedAt` differs → 409; `SUBMITTED` → reject (the
   segment isn't read); already `REJECTED` with the same note → 200 (a retry); otherwise 409
   `review_not_waiting`. Reject doesn't check `updatedAt`. The note is compared as the route
   cleaned and stored it.
 
-The reads come first and the write is a transaction conditioned on what was read; when its
-conditions fail, the route reads again and decides again with the same rules.
+Approve reads first and writes in a transaction conditioned on what was read; reject only
+writes, conditioned on the review. When a condition fails, the route decides again with the
+same rules from the item DynamoDB returns with the failure (none returned: the item is gone).
 
 A refusal's body is `{ error, reason }`, `error` being a fixed message for each reason. A 409
 also carries `current`: the queue item's fields only, never `path`, `syncedAt`, the note,
@@ -203,8 +208,9 @@ also carries `current`: the queue item's fields only, never `path`, `syncedAt`, 
 `segment_deleted` and `segment_changed` it is the segment's `name`, `distanceMeters`, `sport`,
 `createdAt`, `updatedAt` and `deletedAt`. A 410 echoes nothing. A line approve can't file
 replies 422 `{ error, reason }`, the reason being `path_too_long`, `path_malformed`,
-`path_truncated`, `path_out_of_range`, `path_too_short` (see [the line](#tiles)) or
-`too_many_tiles`.
+`path_truncated`, `path_out_of_range`, `path_too_short` (see [the line](#tiles)),
+`path_crosses_antimeridian` or `too_many_tiles` (`backend/lambda/filing.ts`). Its `error` is
+written for the rider; the admin site offers it as the reject note.
 
 Duplicate check on submit: for each verified segment in the submission's tiles, test that the
 starts are within 25 m, the ends within 25 m, and at least 90% of the submission's points lie
@@ -226,8 +232,8 @@ see [server.md](server.md#the-admin-review-queue)).
 | list segments | query `bySyncedAt` only | — | — |
 | submit, withdraw | update an item and condition-check one | — | — |
 | list verified (tiles) | — | — | read |
-| admin list (`AdminReviews`, built) | query `reviewQueue` and get an item | — | — |
-| approve, reject and the verified routes (later; also `AdminReviews`) | read and write | read and write | read and write |
+| admin list, approve, reject (`AdminReviews`, built) | query `reviewQueue`, get, update and condition-check an item | put only | put only |
+| the verified routes (later; also `AdminReviews`) | read and write | read and write | read and write |
 
 No rider-facing Lambda can write a verified segment: AWS refuses the write.
 
@@ -277,7 +283,8 @@ that tile but that weren't in the reply. The later duplicate check on submit can
 `tilesOfPoints` on the submission's line.
 
 **Not supported:** lines across ±180° longitude. The phone's line maths doesn't wrap, so approve
-refuses a segment with a step of more than 180° of longitude between two points.
+refuses a segment with a step of more than 180° of longitude between two points (422
+`path_crosses_antimeridian`).
 
 **The line.** `backend/lambda/polyline.ts` reads a segment's `path` as the phone writes it, but
 stricter: at most 50,000 characters, at least 2 points, every point within ±90 / ±180, and no

@@ -124,8 +124,8 @@ export class ActivityStatsStack extends Stack {
 
     // --- Segments (docs/database/segments.md) ---
     // On-demand, and backed up and kept like Activities in prod. Only the segment Lambdas below
-    // use Segments (AdminReviews read-only); VerifiedSegments and PublicSegmentTiles start empty,
-    // for the review and catalogue slices, and no rider-facing Lambda may write them.
+    // use Segments; only AdminReviews writes VerifiedSegments and PublicSegmentTiles (on approve),
+    // and no rider-facing Lambda may write them.
     const keptTable = (id: string, partitionKey: dynamodb.Attribute, sortKey?: dynamodb.Attribute) =>
       new dynamodb.Table(this, id, {
         partitionKey,
@@ -154,10 +154,10 @@ export class ActivityStatsStack extends Stack {
       projectionType: dynamodb.ProjectionType.ALL,
     });
     // Server-owned copies made on approval, and the search index phones read by map tile.
-    // Nothing uses them yet: approving a review (a later slice) will grant AdminReviews write
-    // access; rider-facing Lambdas only ever get read access to the tiles.
-    keptTable('VerifiedSegments', str('segmentId'));
-    keptTable('PublicSegmentTiles', str('tile'), str('segmentId'));
+    // Only AdminReviews may write them (put only, on approve); rider-facing Lambdas only ever
+    // get read access to the tiles.
+    const verifiedSegments = keptTable('VerifiedSegments', str('segmentId'));
+    const publicTiles = keptTable('PublicSegmentTiles', str('tile'), str('segmentId'));
 
     // --- Usage counts ---
     // How much each account used in a period: new rides per week (RIDES#2026-W48, holding the
@@ -226,7 +226,11 @@ export class ActivityStatsStack extends Stack {
       ...segmentEnvironment,
       ...usageEnvironment,
     });
-    const adminReviews = createLambda('AdminReviews', 'admin-reviews.ts', 'Admin only: lists segments waiting for review', segmentEnvironment);
+    const adminReviews = createLambda('AdminReviews', 'admin-reviews.ts', 'Admin only: lists, approves and rejects segments waiting for review', {
+      ...segmentEnvironment,
+      VERIFIED_SEGMENTS_TABLE_NAME: verifiedSegments.tableName,
+      PUBLIC_TILES_TABLE_NAME: publicTiles.tableName,
+    });
 
     // Each function gets only what it needs. Which user's data it touches is checked in code,
     // from the verified token.
@@ -260,6 +264,16 @@ export class ActivityStatsStack extends Stack {
       }),
     );
     adminReviews.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem'], resources: [segments.tableArn] }));
+    // Approve and reject: update the review item, check the segment item (which one is checked in
+    // code), and put the verified row and its tile rows. Exact ARNs, not grant(), which would add
+    // the tables' indexes. A transaction needs no action of its own: each part is checked as its
+    // own action.
+    adminReviews.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ['dynamodb:UpdateItem', 'dynamodb:ConditionCheckItem'], resources: [segments.tableArn] }),
+    );
+    adminReviews.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ['dynamodb:PutItem'], resources: [verifiedSegments.tableArn, publicTiles.tableArn] }),
+    );
 
     // --- API ---
     const authorizer = new HttpUserPoolAuthorizer('CognitoAuthorizer', userPool, {
@@ -348,6 +362,8 @@ export class ActivityStatsStack extends Stack {
       addRoute(routePath, method, handler, adminAuthorizer);
     };
     adminRoute('/admin/reviews', apigw.HttpMethod.GET, adminReviews);
+    adminRoute('/admin/reviews/{userId}/{id}/approve', apigw.HttpMethod.POST, adminReviews);
+    adminRoute('/admin/reviews/{userId}/{id}/reject', apigw.HttpMethod.POST, adminReviews);
 
     // --- Alerts (only stages with alerts: prod) ---
     if (stage.alerts) {
@@ -360,7 +376,7 @@ export class ActivityStatsStack extends Stack {
         [putSegment, 'Saving a segment failed'],
         [listSegments, 'Listing changed segments failed'],
         [reviewSegment, 'Submitting or withdrawing a segment failed'],
-        [adminReviews, 'Listing the review queue failed'],
+        [adminReviews, 'Listing, approving or rejecting a review failed'],
       ]);
     }
 
