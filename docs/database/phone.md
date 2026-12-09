@@ -76,7 +76,7 @@ User data. Synced as the ride's track file, not row by row.
 | `activityId` | TEXT | no | | the ride |
 | `seq` | INTEGER | no | | order within the ride, from 1 |
 | `timestamp` | INTEGER | no | | |
-| `latitude`, `longitude` | REAL | no | | |
+| `latitude`, `longitude` | REAL | no | | in the track file as `lat` and `lon` (server.md) |
 | `altitude` | REAL | yes | | GPS height (ellipsoid), metres |
 | `accuracyMeters` | REAL | yes | | |
 | `speedMps` | REAL | yes | | as reported by the phone |

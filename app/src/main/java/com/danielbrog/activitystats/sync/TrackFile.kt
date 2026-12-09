@@ -6,6 +6,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -48,8 +49,9 @@ object TrackFile {
     private data class FixJson(
         val seq: Int,
         val t: Long,
-        val lat: Double,
-        val lon: Double,
+        // The stored keys stay "lat" and "lon": old app versions read these files (server.md).
+        @SerialName("lat") val latitude: Double,
+        @SerialName("lon") val longitude: Double,
         val alt: Double? = null,
         val acc: Float? = null,
         val spd: Float? = null,
@@ -64,8 +66,8 @@ object TrackFile {
                 FixJson(
                     seq = it.seq,
                     t = it.timeMillis,
-                    lat = it.latitude,
-                    lon = it.longitude,
+                    latitude = it.latitude,
+                    longitude = it.longitude,
                     alt = it.altitudeMeters,
                     acc = it.accuracyMeters,
                     spd = it.speedMps,
@@ -88,8 +90,8 @@ object TrackFile {
             GpsData(
                 seq = it.seq,
                 timeMillis = it.t,
-                latitude = it.lat,
-                longitude = it.lon,
+                latitude = it.latitude,
+                longitude = it.longitude,
                 accuracyMeters = it.acc,
                 speedMps = it.spd,
                 // An unknown name can only come from a newer app; don't trust that fix.

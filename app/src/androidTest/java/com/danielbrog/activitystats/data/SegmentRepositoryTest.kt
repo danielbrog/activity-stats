@@ -46,10 +46,10 @@ class SegmentRepositoryTest {
     private var changes = 0
     private val matching = mutableListOf<Job>()
 
-    private val lat0 = 43.65
-    private val lon0 = -79.38
-    private val perDegLat = 111_195.0
-    private val perDegLon = perDegLat * cos(Math.toRadians(lat0))
+    private val latitude0 = 43.65
+    private val longitude0 = -79.38
+    private val perDegLatitude = 111_195.0
+    private val perDegLongitude = perDegLatitude * cos(Math.toRadians(latitude0))
 
     /** Where the repository matches, as the app's own scope; stopped after each test. */
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -90,8 +90,8 @@ class SegmentRepositoryTest {
         GpsData(
             firstSeq + i,
             startMillis + i * msPerFix,
-            lat0 + i * 10.0 / perDegLat,
-            lon0 + eastMeters / perDegLon,
+            latitude0 + i * 10.0 / perDegLatitude,
+            longitude0 + eastMeters / perDegLongitude,
             5f,
             10f,
             FixStatus.Kept,
@@ -125,8 +125,8 @@ class SegmentRepositoryTest {
     fun finishingARideStoresItsBox() = runBlocking {
         rideAlong("a", 1_000_000L)
         val ride = rides.getActivity("a")!!
-        assertEquals(lat0, ride.minLatitude!!, 1e-9)
-        assertEquals(lat0 + 2_000.0 / perDegLat, ride.maxLatitude!!, 1e-6)
+        assertEquals(latitude0, ride.minLatitude!!, 1e-9)
+        assertEquals(latitude0 + 2_000.0 / perDegLatitude, ride.maxLatitude!!, 1e-6)
     }
 
     @Test
@@ -173,7 +173,12 @@ class SegmentRepositoryTest {
             "Imported ride",
             "ride",
             (0..200).map { i ->
-                GpxPoint(lat0 + i * 10.0 / perDegLat, lon0, elevation = null, timeMillis = 9_000_000L + i * 1_000L)
+                GpxPoint(
+                    latitude0 + i * 10.0 / perDegLatitude,
+                    longitude0,
+                    elevation = null,
+                    timeMillis = 9_000_000L + i * 1_000L,
+                )
             },
         )
         val imported = rides.importTrack(track) as ImportResult.Imported
@@ -314,7 +319,12 @@ class SegmentRepositoryTest {
             "A run",
             ActivityType.RUN,
             (0..200).map { i ->
-                GpxPoint(lat0 + i * 10.0 / perDegLat, lon0, elevation = null, timeMillis = startMillis + i * 1_000L)
+                GpxPoint(
+                    latitude0 + i * 10.0 / perDegLatitude,
+                    longitude0,
+                    elevation = null,
+                    timeMillis = startMillis + i * 1_000L,
+                )
             },
         )
         val imported = rides.importTrack(track) as ImportResult.Imported

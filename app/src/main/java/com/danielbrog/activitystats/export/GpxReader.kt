@@ -155,8 +155,8 @@ object GpxReader {
         /** Local names of the open GPX elements; foreign-namespace elements aren't pushed. */
         private val path = ArrayDeque<String>()
         private val text = StringBuilder()
-        private var lat: Double? = null
-        private var lon: Double? = null
+        private var latitude: Double? = null
+        private var longitude: Double? = null
         private var ele: Double? = null
         private var time: Long? = null
 
@@ -182,8 +182,8 @@ object GpxReader {
             text.setLength(0)
             when (localName) {
                 "trkpt" -> {
-                    lat = attributes.getValue("lat")?.toDoubleOrNull()
-                    lon = attributes.getValue("lon")?.toDoubleOrNull()
+                    latitude = attributes.getValue("lat")?.toDoubleOrNull()
+                    longitude = attributes.getValue("lon")?.toDoubleOrNull()
                     ele = null
                     time = null
                 }
@@ -213,11 +213,17 @@ object GpxReader {
                 }
                 "type" -> if (parent == "trk" && trackType == null) trackType = value
                 "trkpt" -> {
-                    val la = lat
-                    val lo = lon
+                    val pointLatitude = latitude
+                    val pointLongitude = longitude
                     val t = time
-                    if (la != null && lo != null && la in -90.0..90.0 && lo in -180.0..180.0) {
-                        if (t != null) points += GpxPoint(la, lo, ele, t, stretch.coerceAtLeast(0)) else untimedPoints++
+                    if (pointLatitude != null && pointLongitude != null &&
+                        pointLatitude in -90.0..90.0 && pointLongitude in -180.0..180.0
+                    ) {
+                        if (t != null) {
+                            points += GpxPoint(pointLatitude, pointLongitude, ele, t, stretch.coerceAtLeast(0))
+                        } else {
+                            untimedPoints++
+                        }
                     }
                 }
             }

@@ -14,13 +14,13 @@ import org.junit.Test
  */
 class SegmentMatcherTest {
 
-    private val originLat = 43.65
-    private val originLon = -79.38
-    private val metersPerDegLat = 111_195.0
-    private val metersPerDegLon = metersPerDegLat * cos(Math.toRadians(originLat))
+    private val originLatitude = 43.65
+    private val originLongitude = -79.38
+    private val metersPerDegLatitude = 111_195.0
+    private val metersPerDegLongitude = metersPerDegLatitude * cos(Math.toRadians(originLatitude))
 
     private fun at(east: Double, north: Double) =
-        RoutePoint(originLat + north / metersPerDegLat, originLon + east / metersPerDegLon)
+        RoutePoint(originLatitude + north / metersPerDegLatitude, originLongitude + east / metersPerDegLongitude)
 
     /** A path through the corners given, with a point every [step] metres along it. */
     private fun line(vararg corners: Pair<Double, Double>, step: Double = 10.0): List<Pair<Double, Double>> {
@@ -125,7 +125,7 @@ class SegmentMatcherTest {
         val fixes = ride(road).mapIndexed { i, f ->
             // Every tenth fix is a wild one 400 m away that the filter dropped.
             if (i % 10 == 5) {
-                f.copy(longitude = f.longitude + 400 / metersPerDegLon, status = FixStatus.DroppedAccuracy)
+                f.copy(longitude = f.longitude + 400 / metersPerDegLongitude, status = FixStatus.DroppedAccuracy)
             } else {
                 f
             }

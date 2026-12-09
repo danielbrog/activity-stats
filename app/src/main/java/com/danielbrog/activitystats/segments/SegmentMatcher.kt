@@ -114,8 +114,8 @@ object SegmentMatcher {
     private class Match(val segment: SegmentPath) {
         val length = segment.lineMeters
         val tolerance = max(length * DISTANCE_TOLERANCE, MIN_DISTANCE_TOLERANCE_METERS)
-        val pathLats = DoubleArray(segment.points.size) { segment.points[it].latitude }
-        val pathLons = DoubleArray(segment.points.size) { segment.points[it].longitude }
+        val pathLatitudes = DoubleArray(segment.points.size) { segment.points[it].latitude }
+        val pathLongitudes = DoubleArray(segment.points.size) { segment.points[it].longitude }
     }
 
     /** The first pass near the end, after [start], that makes a valid effort; or null. */
@@ -156,9 +156,13 @@ object SegmentMatcher {
         var offPath = 0
         for (k in from..to) {
             val f = ride.fixes[k]
-            if (Geo.distanceToPathMeters(f.latitude, f.longitude, match.pathLats, match.pathLons) > ON_PATH_METERS) {
-                offPath++
-            }
+            val offPathMeters = Geo.distanceToPathMeters(
+                f.latitude,
+                f.longitude,
+                match.pathLatitudes,
+                match.pathLongitudes,
+            )
+            if (offPathMeters > ON_PATH_METERS) offPath++
         }
         return offPath <= max(1, (count * (1 - MIN_ON_PATH_FRACTION)).toInt())
     }

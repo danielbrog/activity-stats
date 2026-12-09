@@ -42,6 +42,9 @@ class TrackFileTest {
         // Version 2's key for the pause stretch; version 1 called it "segment".
         assertTrue(text.contains(""""stretch":1"""))
         assertFalse(text.contains("segment"))
+        // Old app versions read the short position keys, so they never change.
+        assertTrue(text.contains(""""lat":""") && text.contains(""""lon":"""))
+        assertFalse(text.contains("latitude") || text.contains("longitude"))
     }
 
     @Test
