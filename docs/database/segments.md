@@ -175,12 +175,36 @@ come with the admin and catalogue slices.
 | `POST /segments/{id}/submit` | rider | Transaction: check `SEG#id` exists and isn't deleted; review → `SUBMITTED` with `queue`; run the duplicate check (later) |
 | `POST /segments/{id}/withdraw` | rider | Review `SUBMITTED` → `PRIVATE`, remove `queue` |
 | `GET /admin/reviews` | admin | Query `reviewQueue`, then fetch the `SEG#` items (consistent reads), 25 a page |
-| `POST /admin/reviews/{userId}/{id}/approve` | admin | Transaction: Put `VerifiedSegments` (new id, version 1); Put tile rows; review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED`; a missing review is 410 |
-| `POST /admin/reviews/{userId}/{id}/reject` | admin | Review → `REJECTED` with `reviewNote`, remove `queue` |
+| `POST /admin/reviews/{userId}/{id}/approve` | admin | Body `{ submittedAt, updatedAt }` as the queue showed them. Transaction: Put `VerifiedSegments` (new id, version 1); Put tile rows; review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED` with the same `submittedAt`, and the segment not deleted with the same `updatedAt` |
+| `POST /admin/reviews/{userId}/{id}/reject` | admin | Body `{ submittedAt, note }`. Review → `REJECTED` with `reviewNote`, remove `queue`; only if still `SUBMITTED` with the same `submittedAt` |
 | `PATCH /admin/verified/{id}` | admin | Name only: bump `version`, rewrite tile rows |
 | `POST /admin/verified/{id}/replace` | admin | Publish a corrected line as a new verified segment; set `replacedBy`; unpublish the old |
 | `POST /admin/verified/{id}/unpublish` | admin | Set `unpublishedAt`, delete tile rows, source review → `UNPUBLISHED` with a note |
 | `GET /verified?tiles=a,b,c` | rider | Query `PublicSegmentTiles` per tile, at most 9 tiles |
+
+**Approve and reject replies.** Both decide with `backend/lambda/review.ts` from the items as
+read, in this order, so a stale page never decides something the admin didn't see:
+
+- Approve: review missing → 410 `review_missing`; `submittedAt` differs → 409
+  `submission_changed`; review already `PUBLIC` → 200 (a retry); not `SUBMITTED` → 409
+  `review_not_waiting`; segment missing → 410 `segment_missing`; deleted → 409
+  `segment_deleted`; `updatedAt` differs → 409 `segment_changed`; otherwise approve.
+- Reject: review missing → 410; `submittedAt` differs → 409; `SUBMITTED` → reject (the
+  segment isn't read); already `REJECTED` with the same note → 200 (a retry); otherwise 409
+  `review_not_waiting`. Reject doesn't check `updatedAt`. The note is compared as the route
+  cleaned and stored it.
+
+The reads come first and the write is a transaction conditioned on what was read; when its
+conditions fail, the route reads again and decides again with the same rules.
+
+A refusal's body is `{ error, reason }`, `error` being a fixed message for each reason. A 409
+also carries `current`: the queue item's fields only, never `path`, `syncedAt`, the note,
+`decidedBy` or `queue`. For a review refusal it is `{ reviewStatus, submittedAt }`; for
+`segment_deleted` and `segment_changed` it is the segment's `name`, `distanceMeters`, `sport`,
+`createdAt`, `updatedAt` and `deletedAt`. A 410 echoes nothing. A line approve can't file
+replies 422 `{ error, reason }`, the reason being `path_too_long`, `path_malformed`,
+`path_truncated`, `path_out_of_range`, `path_too_short` (see [the line](#tiles)) or
+`too_many_tiles`.
 
 Duplicate check on submit: for each verified segment in the submission's tiles, test that the
 starts are within 25 m, the ends within 25 m, and at least 90% of the submission's points lie
