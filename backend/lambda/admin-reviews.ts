@@ -44,6 +44,15 @@ const SUBMITTED = 'SUBMITTED';
  */
 const SEGMENT_FIELDS = ['name', 'distanceMeters', 'sport', 'createdAt', 'updatedAt', 'deletedAt'] as const;
 
+/** What a decided review's reply carries: an allow-list over the review item. */
+const DECIDED_FIELDS = ['status', 'submittedAt', 'decidedAt', 'verifiedSegmentId', 'reviewNote'] as const;
+
+/** A note longer than this (in characters, not UTF-16 units) is refused. */
+export const MAX_NOTE_LENGTH = 500;
+
+/** A time from a request body: epoch ms, a whole number above 0. */
+const isTime = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+
 /** Every admin reply: rider names and ids are never kept by a browser or a proxy. */
 const adminJson = (statusCode: number, body: unknown): ApiResult => ({
   statusCode,
@@ -133,8 +142,10 @@ async function toQueueItem(review: QueuedReview): Promise<Record<string, unknown
   return { userId, segmentId, ...segmentFieldsOf(segment), submittedAt, ...duplicate };
 }
 
-const segmentFieldsOf = (segment: Record<string, unknown>) =>
-  Object.fromEntries(SEGMENT_FIELDS.filter((f) => f in segment).map((f) => [f, segment[f]]));
+/** A segment's [SEGMENT_FIELDS] that it has: the queue item, and a 409's `current`. */
+function segmentFieldsOf(segment: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(SEGMENT_FIELDS.filter((f) => f in segment).map((f) => [f, segment[f]]));
+}
 
 /**
  * The queue index's start key, rebuilt from exactly its four attributes, or undefined if the
@@ -150,11 +161,6 @@ function queueKeyOf(value: Record<string, unknown> | undefined): Record<string, 
   if (!reviewSegmentIdOf(sk)) return undefined;
   return { queue, submittedAt, userId, sk };
 }
-
-/** A note longer than this (in characters, not UTF-16 units) is refused. */
-export const MAX_NOTE_LENGTH = 500;
-
-const isTime = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 
 /**
  * The rider and segment an admin path names, the request body as an object, or a 400. The
@@ -179,24 +185,6 @@ function requestOf(event: ApiEvent): ParsedRequest {
 }
 
 /**
- * A reject note as stored and compared: tabs and line breaks become spaces, other control and
- * format characters (zero-width and direction marks, emoji joiners too) and lone surrogates
- * (stored as U+FFFD, so a retry would no longer match) are dropped, then it is trimmed. Null when it isn't text, or is empty or over [MAX_NOTE_LENGTH] characters after that.
- */
-export function cleanNote(note: unknown): string | null {
-  if (typeof note !== 'string') return null;
-  const cleaned = note
-    .replace(/[\t\n\r\u2028\u2029]/g, ' ')
-    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, '')
-    .trim();
-  const length = [...cleaned].length;
-  return length > 0 && length <= MAX_NOTE_LENGTH ? cleaned : null;
-}
-
-/** What a decided review's reply carries: an allow-list over the review item. */
-const DECIDED_FIELDS = ['status', 'submittedAt', 'decidedAt', 'verifiedSegmentId', 'reviewNote'] as const;
-
-/**
  * The 200 for a decided review, from the item as written or as stored: so a retry, or a second
  * admin's approve that lost the race, gets the same body as the first.
  */
@@ -216,10 +204,13 @@ function refused(refusal: Refusal, review: Item, segment: Item): ApiResult {
   return adminJson(409, { error: message, reason, current });
 }
 
-const reviewCurrentOf = (review: Record<string, unknown>) => ({
-  ...(typeof review.status === 'string' ? { reviewStatus: review.status } : {}),
-  ...('submittedAt' in review ? { submittedAt: review.submittedAt } : {}),
-});
+/** A review refusal's `current`: the stored status and submission time only. */
+function reviewCurrentOf(review: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...(typeof review.status === 'string' ? { reviewStatus: review.status } : {}),
+    ...('submittedAt' in review ? { submittedAt: review.submittedAt } : {}),
+  };
+}
 
 /** A decision after a failed write: the work done (200), a refusal, or a race to retry (503). */
 function afterFailedWrite(decision: Decision, review: Item, segment: Item): ApiResult {
@@ -231,8 +222,11 @@ function afterFailedWrite(decision: Decision, review: Item, segment: Item): ApiR
 /** The item DynamoDB hands back with a failed condition, in its raw form; undefined if none. */
 const itemOf = (raw: Parameters<typeof unmarshall>[0] | undefined): Item => (raw ? unmarshall(raw) : undefined);
 
-const get = async (userId: string, sk: string): Promise<Item> =>
-  (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, sk }, ConsistentRead: true }))).Item;
+/** One Segments item, read consistently: decisions must see the latest write. */
+async function get(userId: string, sk: string): Promise<Item> {
+  const { Item: item } = await db.send(new GetCommand({ TableName: TABLE, Key: { userId, sk }, ConsistentRead: true }));
+  return item;
+}
 
 /**
  * POST /admin/reviews/{userId}/{id}/approve, body `{ submittedAt, updatedAt, name,
@@ -337,6 +331,21 @@ async function approve(event: ApiEvent, adminId: string): Promise<ApiResult> {
     throw new Error(`Approve transaction cancelled: ${reasons.map((r) => r?.Code ?? '?').join(', ')}`);
   }
   return decided({ status: 'PUBLIC', submittedAt, decidedAt: now, verifiedSegmentId });
+}
+
+/**
+ * A reject note as stored and compared: tabs and line breaks become spaces, other control and
+ * format characters (zero-width and direction marks, emoji joiners too) and lone surrogates
+ * (stored as U+FFFD, so a retry would no longer match) are dropped, then it is trimmed. Null when it isn't text, or is empty or over [MAX_NOTE_LENGTH] characters after that.
+ */
+export function cleanNote(note: unknown): string | null {
+  if (typeof note !== 'string') return null;
+  const cleaned = note
+    .replace(/[\t\n\r\u2028\u2029]/g, ' ')
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, '')
+    .trim();
+  const length = [...cleaned].length;
+  return length > 0 && length <= MAX_NOTE_LENGTH ? cleaned : null;
 }
 
 /**
