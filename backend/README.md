@@ -12,7 +12,7 @@ goes into the APK. The full data model and rules are in
 | Accounts | Cognito user pool | Email and password, on Cognito's hosted sign-in page |
 | Admin accounts | A second Cognito user pool | Only for the admin site: no sign-up, TOTP code on every sign-in |
 | Rides | DynamoDB `userId` + `activityId` | Index `bySyncedAt` for "changed since my last sync" |
-| Segments | DynamoDB `userId` + `sk` | Each rider's own; two more tables are reserved for verified public segments |
+| Segments | DynamoDB `userId` + `sk` | Each rider's own; approving one puts a copy in `VerifiedSegments` and its map tiles in `PublicSegmentTiles` |
 | Usage counts | DynamoDB `userId` + `period` | For the limits below; rows delete themselves after two weeks |
 | Tracks | Private S3 bucket | One gzipped file per ride, `tracks/{userId}/{activityId}.json.gz` |
 | API | API Gateway HTTP API | Every route needs a Cognito token (admin routes an admin one); throttled to 20 requests/s |
@@ -32,6 +32,8 @@ goes into the APK. The full data model and rules are in
 | `POST /segments/{id}/submit` | Puts a segment in the review queue (`404` if missing or deleted, `409` if public; a repeat is a harmless `200`) |
 | `POST /segments/{id}/withdraw` | Takes a waiting segment out of the queue (`409` if it isn't waiting; a repeat is a harmless `200`) |
 | `GET /admin/reviews?cursor=` | Admins only: segments waiting for review across riders, oldest first, 25 per page |
+| `POST /admin/reviews/{userId}/{id}/approve` | Admins only: makes a waiting segment public (`409`/`410` if the rider changed it, `422` if its line can't be filed; a repeat is a harmless `200`) |
+| `POST /admin/reviews/{userId}/{id}/reject` | Admins only: rejects a waiting segment with a note the rider sees (a repeat with the same note is a harmless `200`) |
 
 **Admin routes** are also reached at `<AdminSiteUrl>/admin/...`: the admin site's CloudFront
 passes them to the API, so its page calls them on its own address, with no CORS. They never
@@ -131,6 +133,13 @@ the authenticator app.
   Through the site, in the same console:
   `fetch('/admin/reviews', { headers: { Authorization: 'Bearer ' + JSON.parse(sessionStorage.getItem('signIn.tokens')).accessToken } })`
   gives `200`; without the header `401`; `fetch('/admin/x')` the `404` error page.
+- Approve and reject by hand (staging only until the catalogue exists, or riders see "Public"
+  for segments no phone can download): in the same console, `fetch('/admin/reviews/<userId>/<id>/approve',
+  { method: 'POST', headers: { Authorization: 'Bearer ' + <token>, 'content-type': 'application/json' },
+  body: JSON.stringify({ submittedAt, updatedAt, name, distanceMeters }) })` with the values from
+  the queue reply gives `200`, and again the same `200`; the console then shows one
+  `VerifiedSegments` row and its `PublicSegmentTiles` rows. Reject takes `{ submittedAt, note }`;
+  the app shows the note after its next sync. A GET on either path gives the `404` error page.
 - Before the first deploy to each stage, check its admin sign-in prefix is free (prefixes are
   unique per region across all of AWS):
   `aws cognito-idp describe-user-pool-domain --domain <prefix> --region us-east-2 --profile <profile>`

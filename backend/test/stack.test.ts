@@ -69,6 +69,8 @@ describe('ActivityStatsStack (prod)', () => {
       'GET /activities/{id}/track',
       'GET /admin/reviews',
       'GET /segments',
+      'POST /admin/reviews/{userId}/{id}/approve',
+      'POST /admin/reviews/{userId}/{id}/reject',
       'POST /segments/{id}/submit',
       'POST /segments/{id}/withdraw',
       'PUT /activities/{id}',
@@ -324,16 +326,22 @@ describe('ActivityStatsStack (prod)', () => {
     ]);
   });
 
-  test('only the segment functions are told the segment table, and nothing the verified ones', () => {
+  test('only the segment functions are told the segment table, and only AdminReviews the verified ones', () => {
     const functions = Object.values(template.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } }));
     const withSegments = functions.filter((f) => 'SEGMENTS_TABLE_NAME' in (f.Properties.Environment?.Variables ?? {}));
     expect(withSegments).toHaveLength(4);
     // PutSegment and ReviewSegment also count towards the day's edits or submits.
     const withUsage = functions.filter((f) => 'USAGE_TABLE_NAME' in (f.Properties.Environment?.Variables ?? {}));
     expect(withUsage).toHaveLength(5);
-    const everyEnvironment = JSON.stringify(functions.map((f) => f.Properties.Environment));
-    expect(everyEnvironment).not.toContain('VERIFIED');
-    expect(everyEnvironment).not.toContain('TILES');
+    const [verifiedId] = tableWithKeys({ segmentId: 'HASH' })!;
+    const [tilesId] = tableWithKeys({ tile: 'HASH', segmentId: 'RANGE' })!;
+    const told = functions.filter((f) => /VERIFIED|TILES|${verifiedId}|${tilesId}/.test(JSON.stringify(f.Properties.Environment ?? {})));
+    expect(told).toHaveLength(1);
+    expect(told[0].Properties.Environment.Variables).toMatchObject({
+      VERIFIED_SEGMENTS_TABLE_NAME: { Ref: verifiedId },
+      PUBLIC_TILES_TABLE_NAME: { Ref: tilesId },
+    });
+    expect(told[0].Properties.Description).toMatch(/^Admin only/);
   });
 
   test('each function is given every setting its code reads when it starts', () => {
@@ -347,7 +355,7 @@ describe('ActivityStatsStack (prod)', () => {
       PutSegment: ['SEGMENTS_TABLE_NAME', 'USAGE_TABLE_NAME'],
       ListSegments: ['SEGMENTS_TABLE_NAME'],
       ReviewSegment: ['SEGMENTS_TABLE_NAME', 'USAGE_TABLE_NAME'],
-      AdminReviews: ['SEGMENTS_TABLE_NAME'],
+      AdminReviews: ['SEGMENTS_TABLE_NAME', 'VERIFIED_SEGMENTS_TABLE_NAME', 'PUBLIC_TILES_TABLE_NAME'],
     };
     const functions = Object.entries(template.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } }));
     expect(functions).toHaveLength(Object.keys(needs).length);
@@ -365,7 +373,7 @@ describe('ActivityStatsStack (prod)', () => {
     }
   });
 
-  test('the segment functions can use Segments only, and never write a verified segment', () => {
+  test('the rider segment functions can use Segments only, and never write a verified segment', () => {
     const [segmentsId] = tableWithKeys({ userId: 'HASH', sk: 'RANGE' })!;
     const [verifiedId] = tableWithKeys({ segmentId: 'HASH' })!;
     const [tilesId] = tableWithKeys({ tile: 'HASH', segmentId: 'RANGE' })!;
@@ -409,14 +417,20 @@ describe('ActivityStatsStack (prod)', () => {
       expect(review).not.toContain(`dynamodb:${action}`);
     }
 
-    // No function in the stack may touch the verified tables yet: only approving a review will.
-    const everyPolicy = JSON.stringify(policies.map((p) => p.Properties.PolicyDocument));
-    expect(everyPolicy).not.toContain(verifiedId);
-    expect(everyPolicy).not.toContain(tilesId);
+    // Only AdminReviews (approve) may touch the verified tables.
+    const touching = policies.filter((p) => {
+      const document = JSON.stringify(p.Properties.PolicyDocument);
+      return document.includes(verifiedId) || document.includes(tilesId);
+    });
+    expect(touching).toHaveLength(1);
+    expect(JSON.stringify(touching[0].Properties.Roles)).toContain('AdminReviews');
   });
 
-  test('the admin list may only query the review queue and read single items, and nothing else may read the queue', () => {
+  test('AdminReviews has exactly the queue, review and filing grants, and nothing else may read the queue', () => {
     const [segmentsId] = tableWithKeys({ userId: 'HASH', sk: 'RANGE' })!;
+    const [verifiedId] = tableWithKeys({ segmentId: 'HASH' })!;
+    const [tilesId] = tableWithKeys({ tile: 'HASH', segmentId: 'RANGE' })!;
+    const arn = (id: string) => ({ 'Fn::GetAtt': [id, 'Arn'] });
     const policies = Object.values(template.findResources('AWS::IAM::Policy'));
     const policy = policies.find((p) => JSON.stringify(p.Properties.Roles).includes('AdminReviews'))!;
     type Statement = { Action: string | string[]; Resource: unknown };
@@ -426,7 +440,9 @@ describe('ActivityStatsStack (prod)', () => {
     }));
     expect(statements).toEqual([
       { actions: ['dynamodb:Query'], resource: expect.stringMatching(/\/index\/reviewQueue"\]\]\}$/) },
-      { actions: ['dynamodb:GetItem'], resource: JSON.stringify({ 'Fn::GetAtt': [segmentsId, 'Arn'] }) },
+      { actions: ['dynamodb:GetItem'], resource: JSON.stringify(arn(segmentsId)) },
+      { actions: ['dynamodb:UpdateItem', 'dynamodb:ConditionCheckItem'], resource: JSON.stringify(arn(segmentsId)) },
+      { actions: ['dynamodb:PutItem'], resource: JSON.stringify([arn(verifiedId), arn(tilesId)]) },
     ]);
     expect(statements[0].resource).toContain(segmentsId);
     const readers = policies.filter((p) => JSON.stringify(p.Properties.PolicyDocument).includes('reviewQueue'));
@@ -507,7 +523,7 @@ describe('ActivityStatsStack (staging)', () => {
 
   test('has the same API, functions and limits as prod', () => {
     const routes = Object.values(staging.findResources('AWS::ApiGatewayV2::Route'));
-    expect(routes).toHaveLength(9);
+    expect(routes).toHaveLength(11);
     for (const route of routes) expect(route.Properties.AuthorizationType).toBe('JWT');
     staging.resourceCountIs('AWS::ApiGatewayV2::Authorizer', 2);
     const functions = staging.findResources('AWS::Lambda::Function', { Properties: { Runtime: 'nodejs22.x' } });

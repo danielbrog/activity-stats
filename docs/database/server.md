@@ -15,9 +15,9 @@ in the same change as either.
 |---|---|---|---|
 | DynamoDB `Activities` | one item per ride: its summary | `PutActivity` | `ListActivities` |
 | S3 `Tracks` bucket | one file per ride: every GPS fix | `PutTrack`, after checking what the phone sends | the phone, through `GetTrack` (counted per day) |
-| DynamoDB `Segments` | personal segments and their reviews | `PutSegment` (segments), `ReviewSegment` (reviews) | `ListSegments`; `AdminReviews` (the review queue, admins only) |
-| DynamoDB `VerifiedSegments` | verified public segments | nothing yet (admin routes later) | nothing yet |
-| DynamoDB `PublicSegmentTiles` | the catalogue, by map tile | nothing yet (admin routes later) | nothing yet |
+| DynamoDB `Segments` | personal segments and their reviews | `PutSegment` (segments), `ReviewSegment` and `AdminReviews` (reviews) | `ListSegments`; `AdminReviews` (the review queue, admins only) |
+| DynamoDB `VerifiedSegments` | verified public segments | `AdminReviews` (approve) | nothing yet |
+| DynamoDB `PublicSegmentTiles` | the catalogue, by map tile | `AdminReviews` (approve) | nothing yet (the catalogue route later) |
 | DynamoDB `Usage` | per-account counts: new rides a week; downloads, edits and submits a day | `PutTrack`, `PutActivity`, `GetTrack`, `PutSegment`, `ReviewSegment` | the same (a condition on the update) |
 
 All requests go through one HTTP API with a Cognito sign-in check. Each rider Lambda takes the
@@ -123,8 +123,8 @@ On-demand, point-in-time recovery, deletion protection, kept if the stack is rem
 
 **Key:** `userId` (partition) + `sk` (sort). Each segment has a **segment item**,
 `sk = SEG#<id>`, written only by `PutSegment`; once submitted, its **review item**,
-`sk = SEG#<id>#REVIEW`, is written only by the review routes (`ReviewSegment` for now; the admin
-routes later). The two are split by who may write them, so syncing a
+`sk = SEG#<id>#REVIEW`, is written only by the review routes (`ReviewSegment`, and `AdminReviews` for approve and
+reject). The two are split by who may write them, so syncing a
 rename can never overwrite a review decision.
 
 Segment item:
@@ -185,7 +185,7 @@ Review item (fields in [segments.md](segments.md#server-dynamodb)): `status`, `s
 - **Safe to retry:** if the review is already in the state asked for (`SUBMITTED` for submit,
   `PRIVATE` for withdraw), for example after a lost reply, the reply is `200` with the stored
   review and nothing is written. The retry still counts towards the limit.
-- A segment deleted while it waits stays in the queue; the admin routes will refuse it.
+- A segment deleted while it waits stays in the queue; approve refuses it, reject still works.
 
 ### The admin review queue
 
@@ -211,16 +211,47 @@ a little), then reads each segment item fresh (a consistent read), so `updatedAt
 - The admin site follows `nextCursor` up to 20 pages (500 reviews), then says more are waiting.
   It shows name, sport, distance, submitted time (UTC) and flags, never `userId`.
 
+`POST /admin/reviews/{userId}/{id}/approve` and `/reject` (`AdminReviews`) decide one review.
+`{userId}` is the rider whose review it is, never the caller; `decidedBy` comes from the admin's
+token. The rules, in order, are in [segments.md](segments.md#routes); here is the wire format.
+
+- Approve body: `{ submittedAt, updatedAt, name, distanceMeters }` exactly as the queue showed
+  them. `name` and `distanceMeters` are there because a rider's save with the same
+  `updatedAt` is still accepted, so the time alone can't prove the segment is unchanged.
+  Times must be whole numbers above 0, `name` 1-60 characters, `distanceMeters` above 0;
+  otherwise `400`.
+- Reject body: `{ submittedAt, note }`. The note is cleaned first: tabs and line breaks become
+  spaces, other control and format characters (zero-width and direction marks, emoji joiners)
+  are dropped, then it is trimmed; it must then be 1-500 characters (`400` otherwise). The
+  cleaned note is what is stored, shown to the rider in the app, and compared on a retry.
+- `200`: approve `{ status, submittedAt, decidedAt, verifiedSegmentId }`, reject `{ status,
+  submittedAt, decidedAt, reviewNote }`. A retry finding the work done (or a second admin's
+  approve that lost the race) gets the same body, built from the stored review.
+- `409 { error, reason, current }`, `410 { error, reason }`. For a review refusal
+  (`submission_changed`, `review_not_waiting`), `current.reviewStatus` is the page's only
+  signal: `SUBMITTED` (a newer submission is waiting), `PUBLIC`, `REJECTED`, `PRIVATE` or
+  `UNPUBLISHED`. `current` never holds `path`.
+- `422 { error, reason }` when approve can't file the line (reasons in
+  [segments.md](segments.md#routes)). `error` is written for the rider: the site offers it as the
+  reject note. Nothing is written.
+- `503` when DynamoDB cancelled the write for a moment: try again.
+- Approve writes in one transaction: the review becomes `PUBLIC` (out of the queue,
+  `syncedAt` bumped so the rider's phone sees it), the segment is checked unchanged, and the
+  `VerifiedSegments` row and one `PublicSegmentTiles` row per tile are put. Reject is one
+  conditional update of the review item and never reads the segment.
+- No per-account limit: only admins reach these, and the API throttle still applies.
+
 **Admin status codes.** The admin site's CloudFront replaces every `403` and `404` with its own
 error page, so admin routes use `401`, `400`, `409`, `410` and `422` for outcomes, `404` only for
 "no such route", and never `403`.
 
 ## DynamoDB `VerifiedSegments` and `PublicSegmentTiles`
 
-Created empty, with the same backups and protection, for the review and catalogue slices:
-`VerifiedSegments` is keyed by `segmentId`; `PublicSegmentTiles` by `tile` + `segmentId`. Their
-fields are in [segments.md](segments.md#server-dynamodb). **No function can read or write them
-yet**; only approving a review (`AdminReviews`, a later slice) will be able to write them.
+Same backups and protection as `Segments`. `VerifiedSegments` is keyed by `segmentId`;
+`PublicSegmentTiles` by `tile` + `segmentId`. Their fields are in
+[segments.md](segments.md#server-dynamodb). **Only `AdminReviews` can write them, and only put**
+(on approve); nothing reads them yet. `sourceUserId` is only on the `VerifiedSegments` row,
+never on a tile row or in a reply.
 
 ## DynamoDB `Usage`
 
@@ -287,13 +318,13 @@ admin's time, hence a separate, lower limit. Past it the reply is `429` with `"k
 | `PutSegment` | `PUT /segments/{id}` | — | — | put and get an item only | update only |
 | `ListSegments` | `GET /segments` | — | — | query the `bySyncedAt` index only | — |
 | `ReviewSegment` | `POST /segments/{id}/submit`, `/withdraw` | — | — | update an item and condition-check one only | update only |
-| `AdminReviews` | `GET /admin/reviews` (admins) | — | — | query the `reviewQueue` index and get an item only | — |
+| `AdminReviews` | `GET /admin/reviews`, `POST .../approve`, `.../reject` (admins) | — | — | query the `reviewQueue` index, get, update and condition-check an item; put only on `VerifiedSegments` and `PublicSegmentTiles` | — |
 
 Each Lambda gets only these permissions in CDK, and the rider ones check the user from the token
 themselves. The segment functions are narrower than the ride ones (no delete or scan, only
-`ReviewSegment` may update, and only the admin-only `AdminReviews` may read the cross-rider
-`reviewQueue` index), since `Segments` also holds server-owned review items. None, `AdminReviews`
-included, has any permission on `VerifiedSegments` or `PublicSegmentTiles` yet; stack tests check
+`ReviewSegment` and `AdminReviews` may update, and only the admin-only `AdminReviews` may read the cross-rider
+`reviewQueue` index), since `Segments` also holds server-owned review items. Only `AdminReviews`
+has any permission on `VerifiedSegments` or `PublicSegmentTiles` (put only); stack tests check
 all of this.
 
 ## Not stored in the cloud

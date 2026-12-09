@@ -68,3 +68,28 @@ export function segment(overrides: Record<string, unknown> = {}): Record<string,
 
 export const body = (result: unknown) => JSON.parse((result as { body: string }).body);
 export const status = (result: unknown) => (result as { statusCode: number }).statusCode;
+
+/** [points] as an encoded polyline (1e-5 degrees), the format the app writes. */
+export function encodePolyline(points: readonly { latitude: number; longitude: number }[]): string {
+  const number = (value: number) => {
+    let v = value < 0 ? ~(value << 1) : value << 1;
+    let out = '';
+    while (v >= 0x20) {
+      out += String.fromCharCode((0x20 | (v & 0x1f)) + 63);
+      v >>= 5;
+    }
+    return out + String.fromCharCode(v + 63);
+  };
+  let latitude = 0;
+  let longitude = 0;
+  return points
+    .map((p) => {
+      const nextLatitude = Math.round(p.latitude * 1e5);
+      const nextLongitude = Math.round(p.longitude * 1e5);
+      const chunk = number(nextLatitude - latitude) + number(nextLongitude - longitude);
+      latitude = nextLatitude;
+      longitude = nextLongitude;
+      return chunk;
+    })
+    .join('');
+}
