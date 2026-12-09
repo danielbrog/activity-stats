@@ -53,10 +53,10 @@ data class ActivityEntity(
      * are nowhere near a segment. Set when a ride is finished, imported or downloaded. Null for
      * a ride still recording, one with no kept fixes, or one saved before segments existed.
      */
-    val minLat: Double? = null,
-    val maxLat: Double? = null,
-    val minLon: Double? = null,
-    val maxLon: Double? = null,
+    val minLatitude: Double? = null,
+    val maxLatitude: Double? = null,
+    val minLongitude: Double? = null,
+    val maxLongitude: Double? = null,
 )
 
 /**
@@ -148,10 +148,10 @@ data class VerifiedSegmentEntity(
     /** An [ActivityType]. */
     val sport: String,
     /** Its box, for a quick nearby check without decoding [path], and to know its tiles. */
-    val minLat: Double,
-    val maxLat: Double,
-    val minLon: Double,
-    val maxLon: Double,
+    val minLatitude: Double,
+    val maxLatitude: Double,
+    val minLongitude: Double,
+    val maxLongitude: Double,
     val version: Int,
     val verifiedAt: Long,
     val updatedAt: Long,

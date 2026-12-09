@@ -342,10 +342,10 @@ fun SegmentEntity.toPathOrNull(): SegmentPath? = Polyline.decodeOrNull(path)
     ?.let { SegmentPath(it, distanceMeters) }
 
 private fun ActivityEntity.boundsOrNull(): RouteBounds? {
-    val south = minLat ?: return null
-    val north = maxLat ?: return null
-    val west = minLon ?: return null
-    val east = maxLon ?: return null
+    val south = minLatitude ?: return null
+    val north = maxLatitude ?: return null
+    val west = minLongitude ?: return null
+    val east = maxLongitude ?: return null
     return RouteBounds(south, west, north, east)
 }
 
