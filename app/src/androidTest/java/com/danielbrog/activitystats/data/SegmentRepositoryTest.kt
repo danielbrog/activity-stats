@@ -177,8 +177,7 @@ class SegmentRepositoryTest {
                     latitude0 + i * 10.0 / perDegLatitude,
                     longitude0,
                     elevation = null,
-                    timeMillis =
-                        9_000_000L + i * 1_000L,
+                    timeMillis = 9_000_000L + i * 1_000L,
                 )
             },
         )
@@ -324,8 +323,7 @@ class SegmentRepositoryTest {
                     latitude0 + i * 10.0 / perDegLatitude,
                     longitude0,
                     elevation = null,
-                    timeMillis =
-                        startMillis + i * 1_000L,
+                    timeMillis = startMillis + i * 1_000L,
                 )
             },
         )

@@ -49,7 +49,7 @@ object TrackFile {
     private data class FixJson(
         val seq: Int,
         val t: Long,
-        // The stored keys stay "lat" and "lon": old app versions read these files.
+        // The stored keys stay "lat" and "lon": old app versions read these files (server.md).
         @SerialName("lat") val latitude: Double,
         @SerialName("lon") val longitude: Double,
         val alt: Double? = null,

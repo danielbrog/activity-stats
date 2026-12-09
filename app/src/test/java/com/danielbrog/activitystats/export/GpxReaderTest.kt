@@ -153,10 +153,10 @@ class GpxReaderTest {
     @Test
     fun readsBackThisAppsOwnExport() {
         var seq = 0
-        fun fix(second: Int, lat: Double, alt: Double?) = GpsData(
+        fun fix(second: Int, latitude: Double, alt: Double?) = GpsData(
             seq = ++seq,
             timeMillis = 1_794_060_185_000L + second * 1_000L,
-            latitude = lat,
+            latitude = latitude,
             longitude = -79.38,
             accuracyMeters = 5f,
             speedMps = 5f,

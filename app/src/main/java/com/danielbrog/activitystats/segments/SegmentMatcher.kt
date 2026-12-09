@@ -156,11 +156,13 @@ object SegmentMatcher {
         var offPath = 0
         for (k in from..to) {
             val f = ride.fixes[k]
-            if (Geo.distanceToPathMeters(f.latitude, f.longitude, match.pathLatitudes, match.pathLongitudes) >
-                ON_PATH_METERS
-            ) {
-                offPath++
-            }
+            val offPathMeters = Geo.distanceToPathMeters(
+                f.latitude,
+                f.longitude,
+                match.pathLatitudes,
+                match.pathLongitudes,
+            )
+            if (offPathMeters > ON_PATH_METERS) offPath++
         }
         return offPath <= max(1, (count * (1 - MIN_ON_PATH_FRACTION)).toInt())
     }
