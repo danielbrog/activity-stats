@@ -306,5 +306,5 @@ class ActivityRepository(
 /** This ride with the box around [fixes]' kept points, for segment matching. */
 private fun ActivityEntity.withBounds(fixes: List<GpsData>): ActivityEntity {
     val b = RouteBounds.ofKept(fixes) ?: return this
-    return copy(minLat = b.south, maxLat = b.north, minLon = b.west, maxLon = b.east)
+    return copy(minLatitude = b.south, maxLatitude = b.north, minLongitude = b.west, maxLongitude = b.east)
 }
