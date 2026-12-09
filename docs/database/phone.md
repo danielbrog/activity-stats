@@ -185,8 +185,13 @@ efforts on verified segments, keeping only those on deleted personal segments.)
 
 ## Migration history
 
-All migrations are automatic (Room works them out from the saved schemas). `MigrationTest`
-runs 6 → 7, 7 → 8, 8 → 9 and the whole chain 1 → 9 against real saved schemas.
+All migrations are automatic (Room works them out from the saved schemas). Version 8 is the
+baseline: every release shipped it, so the app only migrates from 8 up, and only `8.json`
+onward are kept in `app/schemas`. A database below 8 (an old debug build) is not supported:
+the app crashes at launch (Room finds no migration), so uninstall and reinstall. There is no
+wiping fallback on purpose: a wipe would keep the sync cursor (a separate DataStore file), so
+the phone would never download its cloud rides again. The rows below 8 are history.
+`MigrationTest` runs 8 → 9 against the saved schemas.
 
 | Version | Change |
 |---|---|
@@ -207,3 +212,6 @@ runs 6 → 7, 7 → 8, 8 → 9 and the whole chain 1 → 9 against real saved sc
 3. Build once so Room writes the new `<version>.json`; commit it.
 4. Extend `MigrationTest` for the new step.
 5. Update this page, and [server.md](server.md) if synced fields changed.
+
+Once every release and every phone in use is on a newer version, the baseline can move up:
+drop the older `AutoMigration`s, their specs, `<n>.json` files and tests, as was done for 8.
