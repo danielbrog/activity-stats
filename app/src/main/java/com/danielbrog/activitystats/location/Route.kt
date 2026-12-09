@@ -18,9 +18,14 @@ data class RouteBounds(val south: Double, val west: Double, val north: Double, v
 
     /** This box grown by [meters] on every side. Fine for the small margins used here. */
     fun expandedBy(meters: Double): RouteBounds {
-        val dLatitude = Math.toDegrees(meters / Geo.EARTH_RADIUS_M)
-        val dLongitude = dLatitude / kotlin.math.cos(Math.toRadians(centre.latitude)).coerceAtLeast(0.01)
-        return RouteBounds(south - dLatitude, west - dLongitude, north + dLatitude, east + dLongitude)
+        val marginLatitude = Math.toDegrees(meters / Geo.EARTH_RADIUS_M)
+        val marginLongitude = marginLatitude / kotlin.math.cos(Math.toRadians(centre.latitude)).coerceAtLeast(0.01)
+        return RouteBounds(
+            south = south - marginLatitude,
+            west = west - marginLongitude,
+            north = north + marginLatitude,
+            east = east + marginLongitude,
+        )
     }
 
     companion object {
