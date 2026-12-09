@@ -97,6 +97,14 @@ describe('GET /admin/reviews', () => {
     expect(items[0]).toMatchObject({ segmentId: SEGMENT_ID, deletedAt: 5 });
   });
 
+  test('sends each name cleaned, as it would be published, and lists one with nothing left as empty', async () => {
+    db.on(QueryCommand).resolves({ Items: [review(SEGMENT_ID), review(OTHER_ID)] });
+    db.on(GetCommand, { Key: { userId: RIDER, sk: `SEG#${SEGMENT_ID}` } }).resolves({ Item: segmentItem({ name: 'Bay\u202Eview\tclimb\u200B' }) });
+    db.on(GetCommand, { Key: { userId: RIDER, sk: `SEG#${OTHER_ID}` } }).resolves({ Item: segmentItem({ sk: `SEG#${OTHER_ID}`, name: '\u200B\u2066' }) });
+
+    expect(body(await list()).items.map((i: { name: string }) => i.name)).toEqual(['Bayview climb', '']);
+  });
+
   test('drops queue entries that are visibly not waiting or oddly shaped', async () => {
     db.on(QueryCommand).resolves({
       Items: [

@@ -7,6 +7,8 @@
  * resubmitted, or a segment edited meanwhile, is refused rather than decided unseen.
  */
 
+import { cleanName } from './segment';
+
 /** Why a decision is refused; the admin site shows its own text for each. */
 export type RefuseReason =
   | 'review_missing'
@@ -30,7 +32,8 @@ export type Item = Record<string, unknown> | undefined;
 /**
  * Besides the times, the name and length the admin saw: a rider's save with the same
  * `updatedAt` is still accepted (`put-segment.ts`), so the time alone can't prove the segment
- * is unchanged, and both end up on the public row.
+ * is unchanged, and both end up on the public row. `name` is the cleaned name the queue showed
+ * (`cleanName`), compared with the stored name cleaned the same way.
  */
 export interface SeenForApprove {
   submittedAt: number;
@@ -67,6 +70,12 @@ const refuse = (reason: RefuseReason): Refusal => ({ kind: 'refuse', reason, ...
  */
 const sameTime = (stored: unknown, seen: number) => Number.isSafeInteger(stored) && stored === seen;
 
+/** The stored name, cleaned as the queue shows it, is the non-empty name seen. */
+const sameName = (stored: string, seen: string) => {
+  const cleaned = cleanName(stored);
+  return cleaned !== '' && cleaned === seen;
+};
+
 /**
  * Approve: the review must still be the submission the admin saw and still waiting, and the
  * segment must be there, not deleted, and unchanged since (time, name and length), with a
@@ -81,7 +90,8 @@ export function decideApprove(review: Item, segment: Item, seen: SeenForApprove)
   if (segment.deletedAt !== null && segment.deletedAt !== undefined) return refuse('segment_deleted');
   if (
     !sameTime(segment.updatedAt, seen.updatedAt) ||
-    segment.name !== seen.name ||
+    typeof segment.name !== 'string' ||
+    !sameName(segment.name, seen.name) ||
     segment.distanceMeters !== seen.distanceMeters ||
     typeof segment.sport !== 'string'
   ) {
