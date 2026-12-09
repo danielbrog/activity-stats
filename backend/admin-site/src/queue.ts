@@ -13,10 +13,26 @@ export const SPORT_MAX = 20;
 /** 9999-12-31T23:59:59.999Z, the last time toISOString writes as a four-digit year. */
 const LAST_TIME = 253_402_300_799_999;
 
+/** Shown for a name the server sent empty: nothing was left after cleaning. */
+export const UNREADABLE_NAME = '(unreadable name)';
+
+/**
+ * The fields approve and reject send back, exactly as the server sent them (never the display
+ * text): approve is refused unless they still match the segment. `updatedAt` is null when the
+ * reply's wasn't a usable time; such a row can only be rejected.
+ */
+export interface Seen {
+  submittedAt: number;
+  updatedAt: number | null;
+  name: string;
+  distanceMeters: number;
+}
+
 /** One waiting segment as the table shows it. The ids are kept for approve and reject, never shown. */
 export interface QueueItem {
   userId: string;
   segmentId: string;
+  /** Cleaned for display, or [UNREADABLE_NAME]. */
   name: string;
   sport: string;
   /** "850 m" or "12.3 km". */
@@ -25,6 +41,7 @@ export interface QueueItem {
   submitted: string;
   deleted: boolean;
   possibleDuplicate: boolean;
+  seen: Seen;
 }
 
 export interface QueuePage {
@@ -63,13 +80,16 @@ export function failureOfStatus(status: number): QueueFailure {
   return { kind: 'other', message: `Unexpected reply (HTTP ${status}).` };
 }
 
-// Line breaks and tabs become one space; other control and format characters (direction
-// overrides, zero-width ones) go, so a name can't reorder or fake the text around it.
+// The server's `cleanName` rules (lambda/segment.ts); testdata/names.json holds the cases both
+// must pass. Line breaks and tabs become one space; other control and format characters
+// (direction overrides, zero-width ones) and lone surrogates go, so a name can't reorder or fake
+// the text around it. The zero-width joiner stays: emoji are built with it.
 const BREAKS = /[\t\n\v\f\r\p{Zl}\p{Zp}]+/gu;
-const HIDDEN = /[\p{Cc}\p{Cf}]/gu;
+const HIDDEN = /(?!\u200D)[\p{Cc}\p{Cf}\p{Cs}]/gu;
 // Latin, Vietnamese and most scripts need at most two or three marks in a row; longer runs
-// (stacked "Zalgo" text) are cut to three. This can trim rare Tibetan or fully pointed Hebrew.
-const STACKED_MARKS = /(\p{M}{3})\p{M}+/gu;
+// (stacked "Zalgo" text) are cut to three, a joiner counting as part of a run. This can trim
+// rare Tibetan or fully pointed Hebrew.
+const STACKED_MARKS = /([\p{M}\u200D]{3})[\p{M}\u200D]+/gu;
 
 /** Rider text cleaned for display and cut to `max` characters, or null if nothing is left. */
 export function cleanText(value: unknown, max: number): string | null {
@@ -93,12 +113,11 @@ const isId = (value: unknown): value is string => typeof value === 'string' && v
 
 function parseItem(raw: unknown): QueueItem {
   const item = (typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
-  const { userId, segmentId, distanceMeters, submittedAt } = item;
-  const name = cleanText(item.name, NAME_MAX);
+  const { userId, segmentId, name, distanceMeters, submittedAt, updatedAt } = item;
   if (
     !isId(userId) ||
     !isId(segmentId) ||
-    name === null ||
+    typeof name !== 'string' ||
     typeof distanceMeters !== 'number' ||
     !Number.isFinite(distanceMeters) ||
     distanceMeters <= 0 ||
@@ -112,12 +131,19 @@ function parseItem(raw: unknown): QueueItem {
   return {
     userId,
     segmentId,
-    name,
+    // A name with nothing left after cleaning is still listed, so it can be rejected.
+    name: cleanText(name, NAME_MAX) ?? UNREADABLE_NAME,
     sport: cleanText(item.sport, SPORT_MAX) ?? '—',
     distance: formatDistance(distanceMeters),
     submitted: formatSubmitted(submittedAt),
     deleted: typeof item.deletedAt === 'number',
     possibleDuplicate: isId(item.possibleDuplicateOf),
+    seen: {
+      submittedAt,
+      updatedAt: Number.isSafeInteger(updatedAt) && (updatedAt as number) > 0 ? (updatedAt as number) : null,
+      name,
+      distanceMeters,
+    },
   };
 }
 

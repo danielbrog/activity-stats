@@ -4,7 +4,7 @@ import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand,
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { FILING_MESSAGES, fileSegment, PublicFields, tileRowOf, verifiedRowOf } from './filing';
 import { decideApprove, decideReject, Decision, Item, Refusal, SeenForApprove } from './review';
-import { MAX_NAME_LENGTH, reviewKey, reviewSegmentIdOf, segmentKey } from './segment';
+import { cleanName, MAX_NAME_LENGTH, reviewKey, reviewSegmentIdOf, segmentKey } from './segment';
 import {
   ApiEvent,
   ApiResult,
@@ -142,9 +142,14 @@ async function toQueueItem(review: QueuedReview): Promise<Record<string, unknown
   return { userId, segmentId, ...segmentFieldsOf(segment), submittedAt, ...duplicate };
 }
 
-/** A segment's [SEGMENT_FIELDS] that it has: the queue item, and a 409's `current`. */
+/**
+ * A segment's [SEGMENT_FIELDS] that it has: the queue item, and a 409's `current`. The name is
+ * cleaned (`cleanName`), as it would be published; it can be '' when nothing is left of it.
+ */
 function segmentFieldsOf(segment: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(SEGMENT_FIELDS.filter((f) => f in segment).map((f) => [f, segment[f]]));
+  const fields = Object.fromEntries(SEGMENT_FIELDS.filter((f) => f in segment).map((f) => [f, segment[f]]));
+  if ('name' in fields) fields.name = cleanName(fields.name);
+  return fields;
 }
 
 /**
@@ -230,9 +235,10 @@ async function get(userId: string, sk: string): Promise<Item> {
 
 /**
  * POST /admin/reviews/{userId}/{id}/approve, body `{ submittedAt, updatedAt, name,
- * distanceMeters }` as the queue showed them. Files the segment in the public catalogue: one
- * transaction makes the review PUBLIC, checks the segment is still as seen, and puts the
- * verified row and its tile rows. Safe to retry. See docs/database/segments.md.
+ * distanceMeters }` as the queue showed them (the name cleaned, and published that way).
+ * Files the segment in the public catalogue: one transaction makes the review PUBLIC, checks
+ * the segment is still as seen, and puts the verified row and its tile rows. Safe to retry.
+ * See docs/database/segments.md.
  */
 async function approve(event: ApiEvent, adminId: string): Promise<ApiResult> {
   const request = requestOf(event);
@@ -251,8 +257,10 @@ async function approve(event: ApiEvent, adminId: string): Promise<ApiResult> {
   const decision = decideApprove(reviewRead, segmentRead, seen);
   if (decision.kind === 'refuse') return refused(decision, reviewRead, segmentRead);
   if (decision.kind === 'already_done' && reviewRead) return decided(reviewRead);
-  // Proceed means both were read, with the name and length seen and a sport that is text.
-  const { path, sport } = segmentRead as { path: unknown; sport: string };
+  // Proceed means both were read, with the name (cleaned) and length seen and a sport that is
+  // text. `name` is the cleaned name, which is what gets published; `storedName` is the rider's
+  // as stored, which the transaction checks is still there.
+  const { path, sport, name: storedName } = segmentRead as { path: unknown; sport: string; name: string };
 
   const filing = fileSegment(path);
   if (!filing.ok) return adminJson(422, { error: FILING_MESSAGES[filing.reason], reason: filing.reason });
@@ -293,7 +301,8 @@ async function approve(event: ApiEvent, adminId: string): Promise<ApiResult> {
             },
           },
           {
-            // The same checks as decideApprove; deletedAt is stored as null on a live segment.
+            // The same checks as decideApprove (the name as read, so a rename since the read
+            // fails it); deletedAt is stored as null on a live segment.
             // path and sport aren't checked: PUT /segments never changes them (put-segment.ts).
             ConditionCheck: {
               TableName: TABLE,
@@ -302,7 +311,7 @@ async function approve(event: ApiEvent, adminId: string): Promise<ApiResult> {
                 'attribute_exists(sk) AND (attribute_not_exists(deletedAt) OR attribute_type(deletedAt, :null)) ' +
                 'AND updatedAt = :updatedAt AND #name = :name AND distanceMeters = :distance',
               ExpressionAttributeNames: { '#name': 'name' },
-              ExpressionAttributeValues: { ':null': 'NULL', ':updatedAt': updatedAt, ':name': name, ':distance': distanceMeters },
+              ExpressionAttributeValues: { ':null': 'NULL', ':updatedAt': updatedAt, ':name': storedName, ':distance': distanceMeters },
               ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
             },
           },

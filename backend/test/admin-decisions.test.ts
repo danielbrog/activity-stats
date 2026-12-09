@@ -197,6 +197,42 @@ describe('POST /admin/reviews/{userId}/{id}/approve', () => {
     expect(raw).not.toContain(RIDER);
   });
 
+  describe('a stored name with hidden characters', () => {
+    const raw = ' Bayview\u202E climb\u200B';
+
+    test('is published cleaned, as the queue showed it; the transaction checks the stored name', async () => {
+      stored(reviewItem(), segmentItem({ name: raw }));
+      db.on(TransactWriteCommand).resolves({});
+      expect(status(await approve())).toBe(200);
+      const [, check, verified, ...tiles] = db.commandCalls(TransactWriteCommand)[0].args[0].input.TransactItems!;
+      expect(check.ConditionCheck!.ExpressionAttributeValues![':name']).toBe(raw);
+      expect(verified.Put!.Item!.name).toBe('Bayview climb');
+      for (const tile of tiles) expect(tile.Put!.Item!.name).toBe('Bayview climb');
+      // The rider's own segment is never written.
+      expect(db.commandCalls(UpdateCommand)).toHaveLength(0);
+    });
+
+    test('sent back raw is a 409, whose current holds the cleaned name', async () => {
+      stored(reviewItem(), segmentItem({ name: raw }));
+      const result = await approve({ ...seen, name: raw });
+      expect(status(result)).toBe(409);
+      expect(body(result)).toMatchObject({ reason: 'segment_changed', current: { name: 'Bayview climb' } });
+      expect(writes()).toBe(0);
+    });
+
+    test('renamed since the read to one that cleans the same: the failed check is a 503 to retry', async () => {
+      stored(reviewItem(), segmentItem({ name: raw }));
+      db.on(TransactWriteCommand).rejects(cancelled(none, { Code: 'ConditionalCheckFailed', Item: segmentItem({ name: 'Bayview climb' }) }));
+      expect(status(await approve())).toBe(503);
+    });
+  });
+
+  test('an empty name is a 400 (a name with nothing left after cleaning is never approved)', async () => {
+    stored(reviewItem(), segmentItem({ name: '\u200B' }));
+    expect(status(await approve({ ...seen, name: '' }))).toBe(400);
+    expect(db.commandCalls(GetCommand)).toHaveLength(0);
+  });
+
   test('a review refusal names the stored status', async () => {
     stored(reviewItem({ status: 'REJECTED', reviewNote: 'x', decidedBy: ADMIN }), segmentItem());
     expect(body(await approve()).current).toEqual({ reviewStatus: 'REJECTED', submittedAt: SUBMITTED_AT });
@@ -361,7 +397,7 @@ describe('POST /admin/reviews/{userId}/{id}/reject', () => {
   });
 
   test('stores the note exactly as a retry compares it', async () => {
-    const typed = '​ Line one\r\nline\ttwo ‮';
+    const typed = '\u200B Line one\r\nline\ttwo \u202E';
     db.on(UpdateCommand).resolves({});
     await reject({ submittedAt: SUBMITTED_AT, note: typed });
     const storedNote = db.commandCalls(UpdateCommand)[0].args[0].input.ExpressionAttributeValues![':note'];
@@ -402,7 +438,7 @@ describe('POST /admin/reviews/{userId}/{id}/reject', () => {
 
   test.each([
     ['no note', { submittedAt: SUBMITTED_AT }],
-    ['a blank note', { submittedAt: SUBMITTED_AT, note: ' ​\t ' }],
+    ['a blank note', { submittedAt: SUBMITTED_AT, note: ' \u200B\t ' }],
     ['a note too long', { submittedAt: SUBMITTED_AT, note: '😀'.repeat(501) }],
     ['a text time', { submittedAt: String(SUBMITTED_AT), note: NOTE }],
     ['a bad id', { submittedAt: SUBMITTED_AT, note: NOTE }, { userId: RIDER, id: 'a#b' }],
@@ -420,7 +456,7 @@ describe('cleanNote', () => {
   });
 
   test('drops joiners and direction marks, keeps other text', () => {
-    expect(cleanNote('a‍b ⁦c⁩  d')).toBe('ab c  d');
+    expect(cleanNote('a\u200Db \u2066c\u2069 \u2028d')).toBe('ab c  d');
     expect(cleanNote(42)).toBeNull();
   });
 

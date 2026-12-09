@@ -1,0 +1,22 @@
+{
+  "about": "Segment name cleaning: the server's cleanName (backend/lambda/segment.ts) and the admin site's cleanText (backend/admin-site/src/queue.ts) must both turn each input into its expected text. See docs/database/segments.md, Names.",
+  "names": [
+    { "case": "plain", "input": "Bayview climb", "expected": "Bayview climb" },
+    { "case": "trimmed", "input": "  Bayview climb  ", "expected": "Bayview climb" },
+    { "case": "tabs and line breaks become one space", "input": "Hill\tclimb\r\nnorth", "expected": "Hill climb north" },
+    { "case": "line and paragraph separators", "input": "Hill\u2028climb\u2029end", "expected": "Hill climb end" },
+    { "case": "control characters go", "input": "Hill\u0000\u0007climb", "expected": "Hillclimb" },
+    { "case": "a direction override goes", "input": "Hill\u202Etset", "expected": "Hilltset" },
+    { "case": "isolates, zero-width space and BOM go", "input": "\u2066Hill\u2069\u200Bclimb\uFEFF", "expected": "Hillclimb" },
+    { "case": "the zero-width non-joiner goes", "input": "a\u200Cb", "expected": "ab" },
+    { "case": "a lone surrogate goes", "input": "Hill\uD800climb", "expected": "Hillclimb" },
+    { "case": "an emoji with a joiner stays whole", "input": "Ride 🚴\u200D♂\uFE0F", "expected": "Ride 🚴\u200D♂\uFE0F" },
+    { "case": "a joiner after a variation selector stays", "input": "❤\uFE0F\u200D🔥 hill", "expected": "❤\uFE0F\u200D🔥 hill" },
+    { "case": "a family emoji stays", "input": "👨\u200D👩\u200D👧", "expected": "👨\u200D👩\u200D👧" },
+    { "case": "Vietnamese accents stay", "input": "Đèo Hải Vân e\u0302\u0301", "expected": "Đèo Hải Vân e\u0302\u0301" },
+    { "case": "stacked marks are cut to three", "input": "a\u0301\u0301\u0301\u0301\u0301\u0301b", "expected": "a\u0301\u0301\u0301b" },
+    { "case": "a joiner can't split a run of marks past the cap", "input": "a\u0301\u200D\u0301\u0301\u0301", "expected": "a\u0301\u200D\u0301" },
+    { "case": "only hidden characters", "input": " \u202E\u200B ", "expected": "" },
+    { "case": "sixty characters stay", "input": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij", "expected": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij" }
+  ]
+}

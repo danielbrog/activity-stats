@@ -198,7 +198,9 @@ waiting for a decision across all riders, oldest submission first, 25 a page. It
 a little), then reads each segment item fresh (a consistent read), so `updatedAt` is current.
 
 - Each item: `userId, segmentId, name, distanceMeters, sport, createdAt, updatedAt, deletedAt,
-  submittedAt`, and `possibleDuplicateOf` when set. Nothing else: no table keys, `queue`,
+  submittedAt`, and `possibleDuplicateOf` when set. `name` is cleaned as it would be published
+  (see [segments.md](segments.md#names)), and `''` when nothing is left; the rider's stored
+  name is unchanged. Nothing else: no table keys, `queue`,
   `status`, `syncedAt` or `decidedBy`, and no `path` (a review checks the name and possible
   duplicates, and a path can be 50 KB).
 - `userId` (the rider's `sub`) is there so an approve or reject can name the segment. It
@@ -216,8 +218,10 @@ a little), then reads each segment item fresh (a consistent read), so `updatedAt
 token. The rules, in order, are in [segments.md](segments.md#routes); here is the wire format.
 
 - Approve body: `{ submittedAt, updatedAt, name, distanceMeters }` exactly as the queue showed
-  them. `name` and `distanceMeters` are there because a rider's save with the same
-  `updatedAt` is still accepted, so the time alone can't prove the segment is unchanged.
+  them (the admin site sends the values it was given, never its display text). `name` and
+  `distanceMeters` are there because a rider's save with the same `updatedAt` is still
+  accepted, so the time alone can't prove the segment is unchanged. `name` is the cleaned name,
+  which is what the verified row and tile rows get.
   Times must be whole numbers above 0, `name` 1-60 characters, `distanceMeters` above 0;
   otherwise `400`.
 - Reject body: `{ submittedAt, note }`. The note is cleaned first: tabs and line breaks become
