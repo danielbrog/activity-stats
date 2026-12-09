@@ -19,13 +19,13 @@ function encodeNumber(value: number): string {
   return out + String.fromCharCode(v + 63);
 }
 const encodePoints = (units: [number, number][]) => {
-  let lat = 0;
-  let lon = 0;
+  let previousLatitudeE5 = 0;
+  let previousLongitudeE5 = 0;
   return units
-    .map(([a, b]) => {
-      const s = encodeNumber(a - lat) + encodeNumber(b - lon);
-      lat = a;
-      lon = b;
+    .map(([latitudeE5, longitudeE5]) => {
+      const s = encodeNumber(latitudeE5 - previousLatitudeE5) + encodeNumber(longitudeE5 - previousLongitudeE5);
+      previousLatitudeE5 = latitudeE5;
+      previousLongitudeE5 = longitudeE5;
       return s;
     })
     .join('');
@@ -34,7 +34,7 @@ const encodePoints = (units: [number, number][]) => {
 describe('decodePolyline', () => {
   it.each(geo.polylines.map((l) => [l.name, l] as const))('decodes the shared line: %s', (_, line) => {
     const result = decodePolyline(line.encoded);
-    expect(result).toEqual({ ok: true, points: line.points.map(([lat, lon]) => ({ lat, lon })) });
+    expect(result).toEqual({ ok: true, points: line.points.map(([latitude, longitude]) => ({ latitude, longitude })) });
   });
 
   it('accepts ±90 and ±180 exactly and refuses one unit beyond', () => {

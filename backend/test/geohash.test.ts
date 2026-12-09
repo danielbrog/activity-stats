@@ -6,7 +6,7 @@ import { decodePolyline } from '../lambda/polyline';
 /** The shared test data the phone will check its own code against too. */
 const geo = JSON.parse(readFileSync(join(__dirname, '../../testdata/geo.json'), 'utf8')) as {
   tileLength: number;
-  points: { name: string; lat: number; lon: number; length: number; geohash: string }[];
+  points: { name: string; latitude: number; longitude: number; length: number; geohash: string }[];
   polylines: { name: string; encoded: string; tiles: string[] }[];
 };
 
@@ -20,11 +20,11 @@ describe('encodeGeohash', () => {
   });
 
   it.each(geo.points.map((p) => [p.name, p] as const))('matches the shared point: %s', (_, p) => {
-    expect(encodeGeohash(p.lat, p.lon, p.length)).toBe(p.geohash);
+    expect(encodeGeohash(p.latitude, p.longitude, p.length)).toBe(p.geohash);
   });
 
   it('reads -0.0 from the shared data with its sign', () => {
-    expect(Object.is(geo.points.find((p) => p.name.startsWith('negative zero'))?.lat, -0)).toBe(true);
+    expect(Object.is(geo.points.find((p) => p.name.startsWith('negative zero'))?.latitude, -0)).toBe(true);
   });
 
   it.each([
@@ -35,8 +35,8 @@ describe('encodeGeohash', () => {
     [0, -180.0001, 4],
     [NaN, 0, 4],
     [0, Infinity, 4],
-  ])('refuses lat %p, lon %p, length %p', (lat, lon, length) => {
-    expect(() => encodeGeohash(lat, lon, length)).toThrow(RangeError);
+  ])('refuses latitude %p, longitude %p, length %p', (latitude, longitude, length) => {
+    expect(() => encodeGeohash(latitude, longitude, length)).toThrow(RangeError);
   });
 });
 
@@ -48,8 +48,8 @@ describe('tilesOfPoints', () => {
   });
 
   it('files a point within the margin of a tile edge on both sides, near the pole as well', () => {
-    const tiles = (lat: number, lon: number) => {
-      const result = tilesOfPoints([{ lat, lon }]);
+    const tiles = (latitude: number, longitude: number) => {
+      const result = tilesOfPoints([{ latitude, longitude }]);
       return result.ok ? result.tiles.length : 0;
     };
     // 0.0004 degrees is about 44 m: inside the margin; 0.0006 is outside it.
@@ -60,7 +60,8 @@ describe('tilesOfPoints', () => {
   });
 
   /** One point in each of [n] cells along a row, away from their edges. */
-  const pointsInCells = (n: number) => Array.from({ length: n }, (_, i) => ({ lat: 10.5 * H, lon: (20.5 + i) * W }));
+  const pointsInCells = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ latitude: 10.5 * H, longitude: (20.5 + i) * W }));
 
   it(`allows ${MAX_TILES} tiles and refuses one more`, () => {
     const twenty = tilesOfPoints(pointsInCells(MAX_TILES));
@@ -70,8 +71,8 @@ describe('tilesOfPoints', () => {
 
   it.each([
     ['no points', []],
-    ['latitude 91', [{ lat: 91, lon: 0 }]],
-    ['NaN', [{ lat: 0, lon: 0 }, { lat: 0, lon: NaN }]],
+    ['latitude 91', [{ latitude: 91, longitude: 0 }]],
+    ['NaN', [{ latitude: 0, longitude: 0 }, { latitude: 0, longitude: NaN }]],
   ])('refuses %s', (_, points) => {
     expect(tilesOfPoints(points)).toEqual({ ok: false, reason: 'bad_point' });
   });
