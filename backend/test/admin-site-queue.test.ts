@@ -15,7 +15,20 @@ import {
   RIDER_TEXT_COLUMNS,
   rowCells,
   TIMEOUT_MS,
+  UNREADABLE_NAME,
 } from '../admin-site/src/queue';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+const names = JSON.parse(readFileSync(join(__dirname, '../../testdata/names.json'), 'utf8')) as {
+  names: { case: string; input: string; expected: string }[];
+};
+
+describe('cleanText follows the server name rules (testdata/names.json)', () => {
+  test.each(names.names.map((n) => [n.case, n.input, n.expected]))('%s', (_, input, expected) => {
+    expect(cleanText(input, 60) ?? '').toBe(expected);
+  });
+});
 
 const NOW = 1_800_000_000_000;
 const tokens = { idToken: 'id-token', accessToken: 'access-token', expiresAt: NOW + 30 * 60_000 };
@@ -42,6 +55,7 @@ describe('parseQueuePage', () => {
         {
           userId: 'rider-1', segmentId: 'seg-1', name: 'Bayview climb', sport: 'ride', distance: '1.2 km',
           submitted: '2026-12-08 09:05', deleted: false, possibleDuplicate: true,
+          seen: { submittedAt: Date.UTC(2026, 11, 8, 9, 5, 30), updatedAt: 2, name: 'Bayview climb', distanceMeters: 1_240 },
         },
       ],
       skipped: 0,
@@ -72,6 +86,26 @@ describe('parseQueuePage', () => {
     expect(parseQueuePage(page([rawItem({ name: 'n'.repeat(61) })])).items[0].name).toBe(`${'n'.repeat(59)}…`);
   });
 
+  test('keeps the values approve sends back exactly as the server sent them', () => {
+    const [item] = parseQueuePage(page([rawItem({ name: ' Hill\u200B ', distanceMeters: 1_240.5, updatedAt: 9 })])).items;
+    expect(item.name).toBe('Hill');
+    expect(item.seen).toEqual({ submittedAt: Date.UTC(2026, 11, 8, 9, 5, 30), updatedAt: 9, name: ' Hill\u200B ', distanceMeters: 1_240.5 });
+  });
+
+  test.each([undefined, '2', 1.5, 0, -3, NaN])('lists an item whose updatedAt is %p, with no updatedAt to send', (updatedAt) => {
+    const result = parseQueuePage(page([rawItem({ updatedAt })]));
+    expect(result.skipped).toBe(0);
+    expect(result.items[0].seen.updatedAt).toBeNull();
+  });
+
+  test('lists a name with nothing left after cleaning as unreadable, so it can still be rejected', () => {
+    for (const name of ['', ' \u202E\u200B ']) {
+      const result = parseQueuePage(page([rawItem({ name })]));
+      expect(result.skipped).toBe(0);
+      expect(result.items[0]).toMatchObject({ name: UNREADABLE_NAME, seen: { name } });
+    }
+  });
+
   test('a sport of only hidden characters shows as a dash, and an empty duplicate id is no duplicate', () => {
     const [item] = parseQueuePage(page([rawItem({ sport: '\u200B', possibleDuplicateOf: '' })])).items;
     expect(item).toMatchObject({ sport: '—', possibleDuplicate: false });
@@ -87,7 +121,7 @@ describe('parseQueuePage', () => {
     ['a negative distance', { distanceMeters: -5 }],
     ['an endless distance', { distanceMeters: Infinity }],
     ['no name', { name: undefined }],
-    ['a name of only hidden characters', { name: ' \u202E\u200B ' }],
+    ['a name that is not text', { name: 7 }],
     ['no userId', { userId: '' }],
     ['no segmentId', { segmentId: 7 }],
   ])('leaves out and counts an item with %s', (_, overrides) => {
@@ -292,9 +326,9 @@ describe('combining marks', () => {
     expect(cleanText(`a${acute.repeat(4)}b${acute.repeat(4)}`, 60)).toBe(`a${acute.repeat(3)}b${acute.repeat(3)}`);
   });
 
-  test('a hidden character inside a run cannot split it past the cap', () => {
+  test('a joiner inside a run counts as part of it, so it cannot split a run past the cap', () => {
     const joiner = String.fromCodePoint(0x200d);
-    expect(cleanText(`a${acute}${joiner}${acute.repeat(3)}`, 60)).toBe(`a${acute.repeat(3)}`);
+    expect(cleanText(`a${acute}${joiner}${acute.repeat(3)}`, 60)).toBe(`a${acute}${joiner}${acute}`);
   });
 
   test('leaves real accents alone, and the cap still counts code points', () => {

@@ -24,6 +24,27 @@ export const MAX_DISTANCE_METERS = 100_000;
 /** Google's encoded polyline uses only the characters from '?' (63) to '~' (126). */
 const POLYLINE = /^[\x3F-\x7E]+$/;
 
+// Name cleaning (see docs/database/segments.md, "Names"). The admin site's `cleanText` uses the
+// same rules; testdata/names.json holds the cases both must pass.
+// Line breaks and tabs become one space.
+const NAME_BREAKS = /[\t\n\v\f\r\p{Zl}\p{Zp}]+/gu;
+// Control and format characters (direction overrides, zero-width ones) and lone surrogates go,
+// except the zero-width joiner, which emoji such as 🚴\u200D♂\uFE0F are built with.
+const NAME_HIDDEN = /(?!\u200D)[\p{Cc}\p{Cf}\p{Cs}]/gu;
+// Runs of combining marks (stacked "Zalgo" text) are cut to three; a joiner counts as part of a
+// run, so one can't split a run to get past the cap.
+const NAME_STACKED_MARKS = /([\p{M}\u200D]{3})[\p{M}\u200D]+/gu;
+
+/**
+ * A segment name as admins see it and as it is published: the rider's stored name is kept as
+ * typed, and this is applied wherever the name leaves for the queue or the public catalogue.
+ * Empty when nothing is left, or when the name isn't text.
+ */
+export function cleanName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(NAME_BREAKS, ' ').replace(NAME_HIDDEN, '').replace(NAME_STACKED_MARKS, '$1').trim();
+}
+
 /** The sort keys of a segment's item and of its review item, in the Segments table. */
 const SEG_PREFIX = 'SEG#';
 export const REVIEW_SUFFIX = '#REVIEW';
@@ -75,8 +96,8 @@ export function parseSegment(body: string | undefined, isBase64Encoded = false, 
   const bad = (field: string) => ({ ok: false as const, message: `Invalid ${field}` });
   const { name, path, distanceMeters, sport, createdAt, updatedAt, deletedAt } = data;
 
-  const cleanName = typeof name === 'string' ? name.trim() : '';
-  if (cleanName.length === 0 || cleanName.length > MAX_NAME_LENGTH) return bad('name');
+  const trimmedName = typeof name === 'string' ? name.trim() : '';
+  if (trimmedName.length === 0 || trimmedName.length > MAX_NAME_LENGTH) return bad('name');
   if (typeof path !== 'string' || path.length > MAX_PATH_LENGTH || !POLYLINE.test(path)) return bad('path');
   if (
     typeof distanceMeters !== 'number' ||
@@ -94,7 +115,7 @@ export function parseSegment(body: string | undefined, isBase64Encoded = false, 
   return {
     ok: true,
     value: {
-      name: cleanName,
+      name: trimmedName,
       path,
       distanceMeters,
       sport: sport as SegmentBody['sport'],

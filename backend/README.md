@@ -94,9 +94,18 @@ from API Gateway's own rate limit, and nothing is stored.
   submitted time in UTC, flags; never the rider's id) from `/admin/reviews`, with the access
   token as `Bearer`. It checks the token's expiry before every call, reads at most 20 pages of
   25, gives each call 15 seconds, refuses redirects, and shows only fixed messages, never text
-  from a reply. Names are cleaned before they are shown (control and direction characters
-  removed, runs of more than three accents cut to three, long names cut), only ever go in as
-  text, and a very tall cell is clipped (hover shows the whole name).
+  from a reply. Names arrive cleaned by the server, exactly as approve would publish them, and
+  the page cleans them again with the same rules before showing them (long names cut); they
+  only ever go in as text, and a very tall cell is clipped (hover shows the whole name).
+  Under each name are Approve and Reject. Approve asks to confirm (`Publish "<name>" (<length>)?`,
+  Cancel first, Confirm enabled after 400 ms so a double tap can't publish) and sends the row's
+  values as the server listed them. Reject opens a note box (up to 500 characters, sent
+  trimmed; the server cleans it). When a line can't be published (`422`), the note box opens
+  with the reason as the rider will read it, to edit or send. Every outcome is a fixed message;
+  a decided row stays, dimmed, until Refresh. Refresh and Sign out wait while a decision is
+  pending.
+  When a reply is lost the page says the decision may have gone through; repeating it is safe.
+  A note being typed is lost if the session ends first (an hour after sign-in).
   On the default `*.cloudfront.net` address CloudFront can't refuse TLS older than 1.2 (that
   needs a custom domain); browsers use TLS 1.3 anyway.
 - In prod, each function has an error alarm, the API has a 5xx alarm, and a $5 monthly budget
@@ -133,8 +142,8 @@ the authenticator app.
   Through the site, in the same console:
   `fetch('/admin/reviews', { headers: { Authorization: 'Bearer ' + JSON.parse(sessionStorage.getItem('signIn.tokens')).accessToken } })`
   gives `200`; without the header `401`; `fetch('/admin/x')` the `404` error page.
-- Approve and reject by hand (staging only until the catalogue exists, or riders see "Public"
-  for segments no phone can download): in the same console, `fetch('/admin/reviews/<userId>/<id>/approve',
+- Approve and reject by hand (the site's buttons do this; this is for checking without them):
+  in the same console, `fetch('/admin/reviews/<userId>/<id>/approve',
   { method: 'POST', headers: { Authorization: 'Bearer ' + <token>, 'content-type': 'application/json' },
   body: JSON.stringify({ submittedAt, updatedAt, name, distanceMeters }) })` with the values from
   the queue reply gives `200`, and again the same `200`; the console then shows one

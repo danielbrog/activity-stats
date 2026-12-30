@@ -29,6 +29,11 @@ const FORBIDDEN = [
   /\bimport\s*\(/,
   /\bimportScripts\b/,
   /\bnew\s+Worker\b/,
+  // No form is ever submitted (CSP form-action 'none'): buttons are type=button.
+  /\brequestSubmit\b/,
+  /\.submit\s*\(/,
+  /<form\b/i,
+  /\bel\(\s*['"`]form['"`]/,
   // Tokens stay in sessionStorage and are never logged.
   /\blocalStorage\b/,
   /\bconsole\./,
@@ -93,9 +98,16 @@ describe('admin site build', () => {
   });
 });
 
-test.each(['auth.ts', 'queue.ts'])('%s touches no page globals, so jest tests what ships', (file) => {
+test.each(['auth.ts', 'queue.ts', 'decide.ts'])('%s touches no page globals, so jest tests what ships', (file) => {
   const source = fs.readFileSync(path.join(ADMIN_SITE_DIR, 'src', file), 'utf8');
   expect(source.match(/\b(window|document|sessionStorage|localStorage|location|history|navigator|fetch)\b/g)).toBeNull();
+});
+
+test('no page holds a form, so nothing can trip the CSP form-action', () => {
+  const publicDir = path.join(ADMIN_SITE_DIR, 'public');
+  const pages = fs.readdirSync(publicDir).filter((name) => name.endsWith('.html'));
+  expect(pages.length).toBeGreaterThan(0);
+  for (const page of pages) expect(fs.readFileSync(path.join(publicDir, page), 'utf8')).not.toMatch(/<form\b/i);
 });
 
 test('only el.ts makes elements, so all text goes in through textContent', () => {

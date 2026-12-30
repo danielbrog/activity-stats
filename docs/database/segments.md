@@ -166,7 +166,7 @@ Resubmitting after `UNPUBLISHED` makes a new verified segment if approved.
 duplicate check yet; see [server.md](server.md)). The phone syncs personal segments and their
 review results, and Settings → Public segments submits and withdraws (saving the reply's review
 at once, then asking for a sync). `GET /admin/reviews` lists the queue for admins, and approve
-and reject decide a review (no site screen for them yet). The rest come with the admin and
+and reject decide a review, from the admin site's queue page. The rest come with the admin and
 catalogue slices.
 
 | Route | Who | Work |
@@ -176,7 +176,7 @@ catalogue slices.
 | `POST /segments/{id}/submit` | rider | Transaction: check `SEG#id` exists and isn't deleted; review → `SUBMITTED` with `queue`; run the duplicate check (later) |
 | `POST /segments/{id}/withdraw` | rider | Review `SUBMITTED` → `PRIVATE`, remove `queue` |
 | `GET /admin/reviews` | admin | Query `reviewQueue`, then fetch the `SEG#` items (consistent reads), 25 a page |
-| `POST /admin/reviews/{userId}/{id}/approve` | admin | Body `{ submittedAt, updatedAt, name, distanceMeters }` as the queue showed them. Transaction: review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED` with the same `submittedAt`, and the segment not deleted with the same `updatedAt`, `name` and `distanceMeters`; Put `VerifiedSegments` (new id, version 1); Put tile rows |
+| `POST /admin/reviews/{userId}/{id}/approve` | admin | Body `{ submittedAt, updatedAt, name, distanceMeters }` as the queue showed them (`name` cleaned, see Names). Transaction: review → `PUBLIC` with `verifiedSegmentId`, remove `queue`; only if still `SUBMITTED` with the same `submittedAt`, and the segment not deleted with the same `updatedAt`, `name` (as read; its cleaned form must equal the body's) and `distanceMeters`; Put `VerifiedSegments` (new id, version 1, cleaned name); Put tile rows |
 | `POST /admin/reviews/{userId}/{id}/reject` | admin | Body `{ submittedAt, note }`. Review → `REJECTED` with `reviewNote`, remove `queue`; only if still `SUBMITTED` with the same `submittedAt` |
 | `PATCH /admin/verified/{id}` | admin | Name only: bump `version`, rewrite tile rows |
 | `POST /admin/verified/{id}/replace` | admin | Publish a corrected line as a new verified segment; set `replacedBy`; unpublish the old |
@@ -189,8 +189,8 @@ read, in this order, so a stale page never decides something the admin didn't se
 - Approve: review missing → 410 `review_missing`; `submittedAt` differs → 409
   `submission_changed`; review already `PUBLIC` → 200 (a retry); not `SUBMITTED` → 409
   `review_not_waiting`; segment missing → 410 `segment_missing`; deleted → 409
-  `segment_deleted`; `updatedAt`, `name` or `distanceMeters` differs (or it has no
-  `sport`) → 409 `segment_changed`
+  `segment_deleted`; `updatedAt` or `distanceMeters` differs, the stored name cleaned
+  differs from the body's `name` or is empty (or it has no `sport`) → 409 `segment_changed`
   (a rider's save with the same `updatedAt` is accepted, so the time alone isn't enough);
   otherwise approve.
 - Reject: review missing → 410; `submittedAt` differs → 409; `SUBMITTED` → reject (the
@@ -244,6 +244,26 @@ No rider-facing Lambda can write a verified segment: AWS refuses the write.
   checked against the `points` in `testdata/geo.json`; its lines test the server's filing
   rule only.
 - Admin: any account in the separate admin user pool (no sign-up, TOTP required).
+
+### Names
+
+A rider's stored name is kept as typed (only trimmed, 1-60 characters). Where it leaves for the
+admin queue or the public catalogue it is cleaned first, by `cleanName` in
+`backend/lambda/segment.ts`:
+
+1. Tabs, line breaks and the line and paragraph separators become one space.
+2. Control and format characters (direction overrides and isolates, zero-width characters,
+   the zero-width non-joiner) and lone surrogates are dropped, except the zero-width joiner,
+   which emoji such as 🚴‍♂️ are built with.
+3. A run of more than three combining marks (joiners counted in the run) is cut to three.
+4. Trimmed.
+
+So the queue (`GET /admin/reviews`, and a 409's `current`) shows the cleaned name, approve sends
+that name back, and the verified row and its tile rows carry it: what the admin saw is what is
+published. A name with nothing left is sent as `''`; the admin site lists it as "(unreadable
+name)" and offers only Reject (approve refuses an empty name with 400). The admin site's
+`cleanText` uses the same rules for display, and `testdata/names.json` holds the cases both must
+pass. The site offers Approve only when its own cleaning leaves the server's name unchanged.
 
 ## Tiles
 

@@ -1,6 +1,7 @@
 import { Tokens } from './auth';
 import { button, el } from './el';
 import { COLUMNS, fetchPageWith, loadQueue, QueueItem, queueSummary, RIDER_TEXT_COLUMNS, rowCells } from './queue';
+import { ReviewDeps, reviewControls } from './review-view';
 
 /** What the queue view asks the rest of the page to do. */
 export interface QueueHooks {
@@ -10,19 +11,37 @@ export interface QueueHooks {
 }
 
 /**
- * The signed-in page: who is signed in, Sign out, Refresh, and the queue below. Only draws:
- * every decision is in queue.ts. Loads once when shown; each load replaces the whole results
- * area, so an error never sits next to an older table.
+ * The signed-in page: who is signed in, Sign out, Refresh, and the queue below, each row with
+ * its Approve and Reject. Only draws: every decision is in queue.ts and decide.ts. Loads once
+ * when shown; each load replaces the whole results area, so an error never sits next to an
+ * older table. Refresh and Sign out wait while a decision is pending, so its reply isn't lost.
  */
 export function showQueue(app: HTMLElement, tokens: Tokens, email: string, hooks: QueueHooks): void {
   const results = el('div');
   const refreshButton = button('Refresh', () => void refresh());
+  const signOutButton = button('Sign out', () => hooks.signOut());
   const bar = el('p', `Signed in as ${email} `);
-  bar.append(button('Sign out', () => hooks.signOut()), refreshButton);
+  bar.append(signOutButton, refreshButton);
   app.replaceChildren(bar, results);
 
+  let loading = false;
+  let pending = 0;
+  const updateBar = () => {
+    refreshButton.disabled = loading || pending > 0;
+    signOutButton.disabled = pending > 0;
+  };
+  const deps: ReviewDeps = {
+    tokens,
+    expired: (message) => hooks.expired(message),
+    inFlight: (change) => {
+      pending += change;
+      updateBar();
+    },
+  };
+
   async function refresh(): Promise<void> {
-    refreshButton.disabled = true; // one load at a time
+    loading = true; // one load at a time
+    updateBar();
     results.replaceChildren(el('p', 'Loading…'));
     try {
       const fetchPage = fetchPageWith((url, init) => fetch(url, init));
@@ -35,20 +54,21 @@ export function showQueue(app: HTMLElement, tokens: Tokens, email: string, hooks
       results.replaceChildren(
         el('h2', summary.heading),
         ...summary.notes.map((note) => el('p', note)),
-        ...(summary.showTable ? [table(result.items)] : []),
+        ...(summary.showTable ? [table(result.items, deps)] : []),
       );
     } catch {
       // loadQueue reports its own failures; this is a bug in drawing, shown as a fixed message.
       results.replaceChildren(el('p', 'Unexpected reply.'));
     } finally {
-      refreshButton.disabled = false;
+      loading = false;
+      updateBar();
     }
   }
 
   void refresh();
 }
 
-function table(items: QueueItem[]): HTMLElement {
+function table(items: QueueItem[], deps: ReviewDeps): HTMLElement {
   const headRow = el('tr');
   for (const column of COLUMNS) {
     const th = el('th', column);
@@ -70,6 +90,8 @@ function table(items: QueueItem[]): HTMLElement {
         cell.className = 'cell';
         cell.title = text;
         td.append(cell);
+        // Approve and Reject under the name: the first thing in view on a phone.
+        if (i === 0) td.append(reviewControls(item, deps));
       } else {
         td.textContent = text;
       }

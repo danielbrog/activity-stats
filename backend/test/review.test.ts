@@ -69,6 +69,23 @@ describe('decideApprove', () => {
     expect(decideApprove(waiting, segment, seen)).toEqual({ kind: 'proceed' });
     expect(decideApprove(waiting, { name: 'Hill', distanceMeters: 1_240, sport: 'ride', updatedAt: UPDATED_AT }, seen)).toEqual({ kind: 'proceed' });
   });
+
+  describe('compares the cleaned name, as the queue showed it', () => {
+    const hidden = { ...segment, name: 'Hi\u202Ell\u200B' };
+
+    it('proceeds when the stored name cleans to the name seen', () => {
+      expect(decideApprove(waiting, hidden, seen)).toEqual({ kind: 'proceed' });
+    });
+
+    it('refuses the stored name sent back as stored, hidden characters and all', () => {
+      expect(decideApprove(waiting, hidden, { ...seen, name: 'Hi\u202Ell\u200B' })).toEqual(refused(409, 'segment_changed'));
+    });
+
+    it('refuses a stored name that cleans to nothing', () => {
+      expect(decideApprove(waiting, { ...segment, name: '\u200B' }, seen)).toEqual(refused(409, 'segment_changed'));
+      expect(decideApprove(waiting, { ...segment, name: '\u200B' }, { ...seen, name: '' })).toEqual(refused(409, 'segment_changed'));
+    });
+  });
 });
 
 describe('decideReject', () => {
