@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -76,6 +77,10 @@ class DownloaderTest {
      * the way the real query is (syncedAt > since). Records every listing asked for.
      */
     private class FakeApi(val pages: List<List<CloudRide>>) : SyncApi {
+        /** Rides listed as unreadable (null), and tracks answered with this error code. */
+        val unreadable = mutableSetOf<String>()
+        val trackErrors = mutableMapOf<String, Int>()
+
         val listings = mutableListOf<Pair<Long, String?>>()
         val missingTracks = mutableSetOf<String>()
         val brokenTracks = mutableSetOf<String>()
@@ -91,11 +96,13 @@ class DownloaderTest {
             val index = page?.toInt() ?: 0
             if (failListingAt == index) throw IOException("offline")
             val next = if (index + 1 < pages.size) "${index + 1}" else null
-            return CloudPage(pages[index].filter { it.syncedAt > since }, next)
+            val items = pages[index].filter { it.syncedAt > since }
+            return CloudPage(items.map { ride -> ride.takeIf { it.id !in unreadable } }, next)
         }
 
         override suspend fun downloadTrack(id: String): ByteArray? {
             if (id in missingTracks) return null
+            trackErrors[id]?.let { throw retryFor(it) }
             if (downloadsLeft-- <= 0) throw DownloadLimitReachedException(resetsAt = LIMIT_RESETS_AT)
             downloads += id
             if (id in refusedTracks) throw RejectedException(413)
@@ -159,18 +166,15 @@ class DownloaderTest {
     }
 
     @Test
-    fun twoRidesSharingATimeAreBothFetchedAcrossAStop() {
-        // a and b were saved in the same millisecond; the first run stops after a.
+    fun aSkippedRideSharingATimeWithASavedOneIsStillFetched() {
+        // a and b were saved in the same millisecond; the first run gets a and skips b, so the
+        // cursor already sits at b's time.
         val store = FakeStore()
         val cursor = FakeCursor()
         val api = FakeApi(listOf(listOf(cloud("a", clock - 1_000), cloud("b", clock - 1_000)))).apply {
             missingTracks += "b"
         }
-        try {
-            run(store, api, cursor)
-            fail("Expected a retry while b's track is missing")
-        } catch (_: TrackNotReadyException) {
-        }
+        assertEquals(listOf("b"), run(store, api, cursor).tryAgain)
         api.missingTracks.clear()
         run(store, api, cursor)
         assertEquals(setOf("a", "b"), store.rides.keys)
@@ -203,21 +207,95 @@ class DownloaderTest {
     }
 
     @Test
-    fun aRecentlyMissingTrackStopsWithoutMovingPastIt() {
+    fun aRecentlyMissingTrackIsTriedAgainAndTheRestStillCome() {
         val store = FakeStore()
         val api = FakeApi(
             listOf(listOf(cloud("a", clock - 3_000), cloud("b", clock - 2_000), cloud("c", clock - 1_000))),
         )
             .apply { missingTracks += "b" }
         val cursor = FakeCursor()
-        try {
-            run(store, api, cursor)
-            fail("Expected a retry")
-        } catch (_: TrackNotReadyException) {
-        }
+        val report = run(store, api, cursor)
         // b is never saved without its points, and the next run tries it again.
-        assertEquals(setOf("a"), store.rides.keys)
+        assertEquals(listOf("b"), report.tryAgain)
+        assertTrue(report.skipped.isEmpty())
+        assertEquals(setOf("a", "c"), store.rides.keys)
         assertEquals(user to clock - 3_000, cursor.saved)
+    }
+
+    @Test
+    fun aServerErrorOnOneTrackHoldsTheCursorAndTheRestStillCome() {
+        // An hour apart, so only the held cursor, not the overlap, can bring b back.
+        val hour = 3_600_000L
+        val pages = listOf(listOf(cloud("a", hour), cloud("b", 2 * hour)), listOf(cloud("c", 3 * hour)))
+        val store = FakeStore()
+        val api = FakeApi(pages).apply { trackErrors["b"] = 500 }
+        val cursor = FakeCursor()
+        val report = run(store, api, cursor)
+        assertEquals(listOf("b"), report.tryAgain)
+        assertEquals(2, report.downloaded)
+        assertEquals(setOf("a", "c"), store.rides.keys)
+        assertEquals(user to hour, cursor.saved)
+
+        api.trackErrors.clear()
+        val next = run(store, api, cursor)
+        assertEquals(1, next.downloaded) // only b: c is already here
+        assertEquals(setOf("a", "b", "c"), store.rides.keys)
+        assertEquals(user to 3 * hour, cursor.saved)
+    }
+
+    @Test
+    fun aFailingRideInTheOverlapLeavesTheCursorWhereItWas() {
+        val saved = 1_000_000L
+        val api = FakeApi(listOf(listOf(cloud("late", saved - 60_000), cloud("new", saved + 60_000))))
+            .apply { trackErrors["late"] = 500 }
+        val cursor = FakeCursor(user to saved)
+        val store = FakeStore()
+        run(store, api, cursor)
+        assertEquals(setOf("new"), store.rides.keys)
+        assertTrue(cursor.history.isEmpty())
+    }
+
+    @Test
+    fun aSlowDownOrRefusedSignInOnATrackStopsTheDownload() {
+        for (code in listOf(401, 403, 429)) {
+            val store = FakeStore()
+            val api = FakeApi(listOf(listOf(cloud("a", 10), cloud("b", 20)))).apply { trackErrors["a"] = code }
+            assertThrows("$code", IOException::class.java) { run(store, api, FakeCursor()) }
+            assertTrue("$code", store.rides.isEmpty())
+        }
+    }
+
+    @Test
+    fun serverErrorsInARowStopTheRideDownload() {
+        val max = ServerErrorStreak.MAX_IN_A_ROW
+        val rides = (1..max + 2).map { cloud("$it", it * 10L) }
+        val api = FakeApi(listOf(rides)).apply { rides.forEach { trackErrors[it.id] = 503 } }
+        val cursor = FakeCursor()
+        val report = run(FakeStore(), api, cursor)
+        assertEquals(max, report.tryAgain.size)
+        // Not "more": that would queue the next run straight away, again and again.
+        assertFalse(report.more)
+        assertNull(cursor.saved)
+    }
+
+    @Test
+    fun anUnreadableRideIsPassedOverAndReadAgain() {
+        val hour = 3_600_000L
+        val pages = listOf(listOf(cloud("a", hour)), listOf(cloud("odd", 2 * hour), cloud("c", 3 * hour)))
+        val store = FakeStore()
+        val api = FakeApi(pages).apply { unreadable += "odd" }
+        val cursor = FakeCursor()
+        val report = run(store, api, cursor)
+        assertEquals(1, report.unreadable)
+        assertTrue(report.tryAgain.isEmpty()) // it won't change in minutes
+        assertEquals(setOf("a", "c"), store.rides.keys)
+        assertEquals(user to hour, cursor.saved)
+
+        // An updated app can read it.
+        api.unreadable.clear()
+        run(store, api, cursor)
+        assertEquals(setOf("a", "odd", "c"), store.rides.keys)
+        assertEquals(user to 3 * hour, cursor.saved)
     }
 
     @Test

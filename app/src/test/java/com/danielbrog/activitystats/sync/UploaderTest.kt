@@ -1,5 +1,6 @@
 package com.danielbrog.activitystats.sync
 
+import com.danielbrog.activitystats.account.AccountHttp.HttpException
 import com.danielbrog.activitystats.data.ActivityEntity
 import com.danielbrog.activitystats.data.SyncState
 import com.danielbrog.activitystats.location.FixStatus
@@ -8,6 +9,7 @@ import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -95,6 +97,9 @@ class UploaderTest {
         val uploaded = mutableMapOf<String, ByteArray>()
         var answers: (String) -> PutResult = { PutResult.Applied }
         var failOn: String? = null
+
+        /** Calls ("track a", "summary a") the server answers with this error code. */
+        val errorOn = mutableMapOf<String, Int>()
         var rejectTrackFor: String? = null
 
         /** Rides whose track the server refuses because the week's limit is reached. */
@@ -111,6 +116,7 @@ class UploaderTest {
         override suspend fun putActivity(id: String, summary: RideSummary): PutResult {
             calls += "summary $id"
             if (failOn == "summary $id") throw IOException("offline")
+            errorOn["summary $id"]?.let { throw retryFor(it) }
             if (badReplyFor == id) throw kotlinx.serialization.SerializationException("not JSON")
             if (id in limitedSummaries) throw RideLimitReachedException(resetsAt = 2_000_000L)
             if (id in editLimited) throw EditLimitReachedException(resetsAt = 3_000_000L)
@@ -123,6 +129,7 @@ class UploaderTest {
             if (rejectTrackFor == id) throw RejectedException(400)
             if (id in limitedTracks) throw RideLimitReachedException(resetsAt = 1_000_000L)
             if (failOn == "track $id") throw IOException("offline")
+            errorOn["track $id"]?.let { throw retryFor(it) }
             uploaded[id] = bytes
         }
 
@@ -316,6 +323,80 @@ class UploaderTest {
         assertEquals(SyncState.PENDING, store.state("b"))
         assertEquals(SyncState.PENDING, store.state("c"))
         assertTrue(api.calls.none { it.endsWith(" c") })
+    }
+
+    @Test
+    fun aServerErrorOnOneRideDoesNotStopTheOthers() {
+        val store = FakeStore((1..4).map { ride("$it", startedAt = it * 1_000L) })
+        val api = FakeApi().apply {
+            errorOn["track 1"] = 500
+            errorOn["summary 3"] = 503
+        }
+        val report = run(store, api)
+        assertEquals(2, report.synced)
+        assertEquals(listOf("1", "3"), report.tryAgain)
+        assertTrue(report.rejected.isEmpty())
+        // Without its track, ride 1's summary isn't sent either.
+        assertTrue("summary 1" !in api.calls)
+        // Not the rides' fault: they wait, rather than being marked failed.
+        assertEquals(SyncState.PENDING, store.state("1"))
+        assertEquals(SyncState.PENDING, store.state("3"))
+        assertEquals(SyncState.SYNCED, store.state("2"))
+        assertEquals(SyncState.SYNCED, store.state("4"))
+
+        // The next run sends them.
+        api.errorOn.clear()
+        assertEquals(2, run(store, api).synced)
+        assertEquals(SyncState.SYNCED, store.state("1"))
+        assertEquals(SyncState.SYNCED, store.state("3"))
+    }
+
+    @Test
+    fun aRefusedSignInOrASlowDownStopsAtOnce() {
+        for (code in listOf(401, 403, 429)) {
+            val store = FakeStore(listOf(ride("a", startedAt = 1_000L), ride("b", startedAt = 2_000L)))
+            val api = FakeApi().apply { errorOn["track a"] = code }
+            val error = assertThrows("$code", IOException::class.java) { run(store, api) }
+            if (code == 401) {
+                assertTrue(error is SignInRejectedException)
+            } else {
+                assertEquals(code, (error as HttpException).code)
+            }
+            assertEquals("$code", listOf("track a"), api.calls)
+        }
+    }
+
+    @Test
+    fun serverErrorsInARowStopTheUpload() {
+        val max = ServerErrorStreak.MAX_IN_A_ROW
+        val store = FakeStore((1..max + 2).map { ride("$it", startedAt = it * 1_000L) })
+        val api = FakeApi().apply { (1..max + 2).forEach { errorOn["track $it"] = 500 } }
+        val report = run(store, api)
+        assertEquals((1..max).map { "$it" }, report.tryAgain)
+        assertEquals(max, api.calls.size)
+    }
+
+    @Test
+    fun anotherAnswerInBetweenStartsTheCountAgain() {
+        val max = ServerErrorStreak.MAX_IN_A_ROW
+        val good = "$max" // the one that would have been the last allowed in a row
+        val store = FakeStore((1..max + 5).map { ride("$it", startedAt = it * 1_000L) })
+        val api = FakeApi().apply { (1..max + 5).filter { "$it" != good }.forEach { errorOn["track $it"] = 500 } }
+        val report = run(store, api)
+        assertEquals(1, report.synced)
+        assertEquals(max + 4, report.tryAgain.size)
+    }
+
+    @Test
+    fun ridesThatKeepFailingDoNotHoldUpANewerRideOnTheNextRun() {
+        // Every other ride fails. Once the good ones are up, the failing ones are next to each other.
+        val store = FakeStore((1..10).map { ride("$it", startedAt = it * 1_000L) })
+        val api = FakeApi().apply { (1..10 step 2).forEach { errorOn["track $it"] = 500 } }
+        assertEquals(5, run(store, api).synced)
+
+        store.rides["new"] = ride("new", startedAt = 20_000L)
+        assertEquals(1, run(store, api).synced)
+        assertEquals(SyncState.SYNCED, store.state("new"))
     }
 
     @Test

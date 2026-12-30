@@ -1,5 +1,6 @@
 package com.danielbrog.activitystats.sync
 
+import com.danielbrog.activitystats.account.AccountHttp.HttpException
 import com.danielbrog.activitystats.data.ActivityEntity
 import com.danielbrog.activitystats.location.GpsData
 import java.io.IOException
@@ -17,10 +18,10 @@ interface DownloadStore {
 
 /**
  * A ride that isn't deleted has no track file in the cloud yet. The upload always sends the
- * track first, so this should be brief; the download stops and tries again later rather than
- * save a ride with no points.
+ * track first, so this should be brief; the ride is tried again later rather than saved with no
+ * points.
  */
-class TrackNotReadyException(id: String) : IOException("No track file yet for $id")
+private class TrackNotReadyException : Exception("No track file yet")
 
 /**
  * Brings rides changed in the cloud onto this phone: rides it doesn't have, and newer renames
@@ -33,6 +34,10 @@ class TrackNotReadyException(id: String) : IOException("No track file yet for $i
  * show a ride slightly late (its index catches up a moment after the save), and two rides can
  * share a time; without the overlap, either could fall behind the cursor and never be seen.
  * Reading a ride twice is harmless: one already on the phone comes out as [Decision.Keep].
+ *
+ * A ride worth another try (a server error, or its track isn't there yet) or one that can't be
+ * read doesn't hold up the rest, but from the first one on, a run saves the cursor no further. The
+ * next run starts from there and meets that ride again.
  */
 class Downloader(
     private val store: DownloadStore,
@@ -55,14 +60,18 @@ class Downloader(
          * the day's limit; else null. The rest wait until then.
          */
         val limitResetsAt: Long? = null,
+        /** Rides not fetched this time but worth another try soon; the cursor waits before them. */
+        val tryAgain: List<String> = emptyList(),
+        /** How many listed rides couldn't be read; the cursor waits before them too. */
+        val unreadable: Int = 0,
     )
 
     /**
      * Downloads everything changed since the last run for [userId]. Stops early if
      * [stillSignedIn] turns false, or at [deadline] (with [Report.more] set, so the caller can
-     * queue another run), or at the day's download limit (with [Report.limitResetsAt] set).
-     * Throws [IOException] on network trouble or a track not there yet, keeping the progress
-     * made so far.
+     * queue another run), at the day's download limit (with [Report.limitResetsAt] set), or if
+     * server errors keep coming (see [ServerErrorStreak]). Throws [IOException] on network
+     * trouble, a refused sign-in or a "slow down", keeping the progress made so far.
      */
     suspend fun downloadChanges(
         userId: String,
@@ -72,6 +81,13 @@ class Downloader(
         var downloaded = 0
         var updated = 0
         val skipped = mutableListOf<String>()
+        val tryAgain = mutableListOf<String>()
+        var unreadable = 0
+        val streak = ServerErrorStreak()
+
+        fun report(more: Boolean = false, limitResetsAt: Long? = null) =
+            Report(downloaded, updated, skipped, more, limitResetsAt, tryAgain, unreadable)
+
         var high = cursor.get(userId)
         // The server's page cursor continues one listing, so `since` stays fixed across its pages.
         val since = (high - OVERLAP_MS).coerceAtLeast(0L)
@@ -79,36 +95,49 @@ class Downloader(
         do {
             val listing = api.listActivities(since, page)
             for (ride in listing.items) {
-                if (!stillSignedIn()) return Report(downloaded, updated, skipped)
-                if (now() >= deadline) return Report(downloaded, updated, skipped, more = true)
+                if (!stillSignedIn()) return report()
+                if (now() >= deadline) return report(more = true)
+                if (ride == null) {
+                    unreadable++
+                    continue
+                }
                 when (decide(store.getActivity(ride.id), ride)) {
                     Decision.Download -> {
-                        val fixes = try {
-                            fetchTrack(ride)
+                        var serverError = false
+                        try {
+                            val fixes = fetchTrack(ride)
+                            if (fixes == null) {
+                                skipped += ride.id
+                            } else {
+                                store.saveDownloadedRide(ride.toEntity(userId), fixes)
+                                downloaded++
+                            }
                         } catch (e: DownloadLimitReachedException) {
                             // Stop before the cursor moves past this ride: the first run after
                             // the reset fetches it.
-                            return Report(downloaded, updated, skipped, limitResetsAt = e.resetsAt)
+                            return report(limitResetsAt = e.resetsAt)
+                        } catch (e: TrackNotReadyException) {
+                            tryAgain += ride.id
+                        } catch (e: HttpException) {
+                            if (!concernsOneItem(e.code)) throw e
+                            tryAgain += ride.id
+                            serverError = true
                         }
-                        if (fixes == null) {
-                            skipped += ride.id
-                        } else {
-                            store.saveDownloadedRide(ride.toEntity(userId), fixes)
-                            downloaded++
-                        }
+                        if (streak.reached(serverError)) return report()
                     }
                     Decision.TakeCloud -> if (store.applyCloudCopy(ride.id, ride.toCloudCopy())) updated++
                     Decision.Keep, Decision.Skip -> Unit
                 }
-                // Never move back: the overlap re-reads rides older than the saved cursor.
-                if (ride.syncedAt > high) {
+                // Never past a ride to read again, and never back: the overlap re-reads rides
+                // older than the saved cursor.
+                if (tryAgain.isEmpty() && unreadable == 0 && ride.syncedAt > high) {
                     high = ride.syncedAt
                     cursor.set(userId, high)
                 }
             }
             page = listing.nextCursor
         } while (page != null)
-        return Report(downloaded, updated, skipped)
+        return report()
     }
 
     /**
@@ -127,7 +156,7 @@ class Downloader(
         }
         if (bytes == null) {
             if (now() - ride.syncedAt > MISSING_TRACK_GIVE_UP_MS) return null
-            throw TrackNotReadyException(ride.id)
+            throw TrackNotReadyException()
         }
         return try {
             TrackFile.decode(bytes)

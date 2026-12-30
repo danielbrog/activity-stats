@@ -43,6 +43,23 @@ Where Activity Stats keeps its data, and how the phone and the cloud stay in ste
    matched against every ride; a review result always takes the server's word.
 4. Deletions are soft (`deletedAt`), so they travel like any other edit.
 
+**When something goes wrong:**
+- **One ride or segment gets a server error:** it is skipped and the rest carry on. The sync then
+  runs again up to four times over about 8 minutes; after that the item waits for the next sync.
+  A ride whose track isn't in the cloud yet is treated the same way.
+- **One listed item can't be read:** it is passed over, and every later sync reads it again.
+- **The download comes back to all of these:** the saved cursor stays before the first one, so
+  the next sync lists it, and everything after it, again. What the phone already has is left
+  alone. The exception is a ride whose track is damaged, refused or missing for over an hour: the
+  phone moves past it.
+- **Ten server errors in a row** end that step (ride uploads, ride downloads or segment uploads);
+  the next step still runs.
+- **No connection, a refused sign-in, "slow down" (API Gateway's own 429) or a server error on a
+  listing** stops the whole sync, which is tried again with growing waits for about 2 hours.
+- **"Last synced" keeps its old time** after a sync that was stopped, or that left something
+  behind because of a server error, a track not there yet, an unreadable item or the daily
+  download limit.
+
 Sync runs when the app opens, after a change, and on Sync now, in the background with
 WorkManager. While signed out nothing is sent; rides and segments made then are claimed by the
 account at the next sign-in.

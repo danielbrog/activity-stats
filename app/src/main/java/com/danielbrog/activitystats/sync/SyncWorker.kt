@@ -24,6 +24,9 @@ import kotlinx.serialization.SerializationException
  * network, retries it with growing waits when it fails, and keeps it through the app closing.
  * Uploads this phone's waiting rides, downloads rides changed in the cloud, then does the same
  * for segments. Does nothing while signed out: everything waits, and signing in starts a sync.
+ *
+ * A ride or segment the server has an error with is skipped, the rest carry on, and [syncEnd]
+ * asks for another try. No connection, a refused sign-in or a "slow down" stops the sync at once.
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
@@ -57,6 +60,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             if (up.editLimitResetsAt != null) {
                 Log.i(TAG, "Daily edit limit reached; ${up.editLimited.size} ride edits wait for the reset")
             }
+            if (up.tryAgain.isNotEmpty()) Log.w(TAG, "Server errors uploading rides ${up.tryAgain}")
             booking.after(up.limitResetsAt)
             booking.after(up.editLimitResetsAt)
 
@@ -70,6 +74,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 Log.i(TAG, "Downloaded ${down.downloaded} rides, updated ${down.updated}")
             }
             if (down.skipped.isNotEmpty()) Log.w(TAG, "Couldn't get the tracks of ${down.skipped}")
+            if (down.tryAgain.isNotEmpty()) Log.w(TAG, "Tracks to try again: ${down.tryAgain}")
+            if (down.unreadable > 0) Log.w(TAG, "Couldn't read ${down.unreadable} listed rides")
             if (down.limitResetsAt != null) Log.i(TAG, "Daily download limit reached; the rest wait for the reset")
             booking.after(down.limitResetsAt)
 
@@ -79,6 +85,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             if (segmentsUp.rejected.isNotEmpty()) Log.w(TAG, "Server refused segments ${segmentsUp.rejected}")
             if (segmentsUp.limitResetsAt != null) {
                 Log.i(TAG, "Daily edit limit reached; ${segmentsUp.limited.size} segments wait for the reset")
+            }
+            if (segmentsUp.tryAgain.isNotEmpty()) {
+                Log.w(TAG, "Server errors uploading segments ${segmentsUp.tryAgain}")
             }
             booking.after(segmentsUp.limitResetsAt)
             val segmentsDown = SegmentDownloader(app.segmentRepository, api, SegmentSyncCursorStore(app))
@@ -90,15 +99,26 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                         "applied ${segmentsDown.reviews} reviews",
                 )
             }
+            if (segmentsDown.unreadable > 0) {
+                Log.w(TAG, "Couldn't read ${segmentsDown.unreadable} listed segments or reviews")
+            }
             // Downloaded segments find their efforts in the background: wait, so the app isn't
             // stopped halfway through (nothing would find them again).
             app.segmentRepository.awaitSegmentMatching()
-            when {
-                down.more || segmentsDown.more -> Sync.request(app)
-                // Not done either, but waiting for the booked sync.
-                down.limitResetsAt != null -> Unit
-                // Only a run that got to the end counts, not one cut short by a sign-out.
-                stillSignedIn() -> cursorStore.setLastSynced(session.userId, System.currentTimeMillis())
+            val end = syncEnd(
+                more = down.more || segmentsDown.more,
+                tryAgain = up.tryAgain.isNotEmpty() || down.tryAgain.isNotEmpty() || segmentsUp.tryAgain.isNotEmpty(),
+                // At the download limit (its sync is booked), with something unreadable, or cut
+                // short by a sign-out.
+                incomplete = down.limitResetsAt != null || down.unreadable > 0 || segmentsDown.unreadable > 0 ||
+                    !stillSignedIn(),
+                attempt = runAttemptCount,
+            )
+            when (end) {
+                SyncEnd.QueueNext -> Sync.request(app)
+                SyncEnd.Retry -> return Result.retry()
+                SyncEnd.Incomplete -> Unit
+                SyncEnd.Done -> cursorStore.setLastSynced(session.userId, System.currentTimeMillis())
             }
             Result.success()
         } catch (e: SignInRejectedException) {
@@ -134,6 +154,40 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         /** How long one run spends downloading before it queues another run for the rest. */
         const val DOWNLOAD_BUDGET_MS = 7 * 60_000L
     }
+}
+
+/** What a sync that wasn't stopped does last. All but [Retry] end it as a success. */
+internal enum class SyncEnd {
+    /** There is more to fetch: queue another sync straight away. */
+    QueueNext,
+
+    /** Run this sync again after a growing wait. */
+    Retry,
+
+    /** Something is left for a later sync, so this one doesn't count as "last synced". */
+    Incomplete,
+
+    /** Everything is in step: note the time. */
+    Done,
+}
+
+/** How many times a sync runs for the sake of skipped items: 4 retries, over about 8 minutes. */
+internal const val MAX_ATTEMPTS_FOR_SKIPPED = 5
+
+/**
+ * How a sync that wasn't stopped ends. [tryAgain]: it skipped something worth another try soon.
+ * [incomplete]: something else is left that a quick retry won't change. [attempt] counts from 0.
+ *
+ * After [MAX_ATTEMPTS_FOR_SKIPPED] a skipped item waits for the next sync instead. Fewer tries
+ * than for a stopped sync, since new changes queue behind a retry and the waits keep doubling.
+ * It ends as a success, not a failure: WorkManager would fail the syncs queued behind it too.
+ * Plain Kotlin, unit-tested.
+ */
+internal fun syncEnd(more: Boolean, tryAgain: Boolean, incomplete: Boolean, attempt: Int): SyncEnd = when {
+    more -> SyncEnd.QueueNext
+    tryAgain && attempt + 1 < MAX_ATTEMPTS_FOR_SKIPPED -> SyncEnd.Retry
+    tryAgain || incomplete -> SyncEnd.Incomplete
+    else -> SyncEnd.Done
 }
 
 /**

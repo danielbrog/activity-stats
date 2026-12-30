@@ -2,7 +2,9 @@ package com.danielbrog.activitystats.sync
 
 import com.danielbrog.activitystats.data.ActivityEntity
 import com.danielbrog.activitystats.data.SyncState
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 /**
  * One ride as `GET /activities` lists it: the summary the phone uploaded, its `id`, and
@@ -52,8 +54,29 @@ data class CloudRide(
     )
 }
 
-/** One page of `GET /activities`, oldest `syncedAt` first; [nextCursor] is null on the last page. */
-@Serializable
-data class CloudPage(val items: List<CloudRide>, val nextCursor: String? = null)
+/**
+ * One page of `GET /activities`, oldest `syncedAt` first; [nextCursor] is null on the last page.
+ * A null item is a ride this version couldn't read. It keeps its place in the order, so the
+ * download knows not to move its cursor past it.
+ */
+data class CloudPage(val items: List<CloudRide?>, val nextCursor: String? = null)
 
-internal fun parsePage(body: String): CloudPage = RideSummary.json.decodeFromString(CloudPage.serializer(), body)
+/**
+ * A listing page's outer shape, for rides and segments: its items are read one by one, so a bad
+ * one can't fail the page. Read by a serializer, so any other shape is a SerializationException.
+ */
+@Serializable
+internal class RawPage(val items: List<JsonObject>, val nextCursor: String? = null)
+
+/** This item read with [reader], or null if it isn't what the backend should send. */
+internal fun <T> JsonObject.readOrNull(reader: DeserializationStrategy<T>): T? = try {
+    RideSummary.json.decodeFromJsonElement(reader, this)
+} catch (e: IllegalArgumentException) {
+    null // SerializationException is one of these
+}
+
+/** Reads a page of `GET /activities`. Throws a SerializationException if it isn't a page at all. */
+internal fun parsePage(body: String): CloudPage {
+    val raw = RideSummary.json.decodeFromString(RawPage.serializer(), body)
+    return CloudPage(raw.items.map { it.readOrNull(CloudRide.serializer()) }, raw.nextCursor)
+}

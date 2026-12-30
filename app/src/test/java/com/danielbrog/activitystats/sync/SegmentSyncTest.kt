@@ -127,12 +127,19 @@ class SegmentSyncTest {
         /** Segments whose save the server refuses because the day's edits are used up. */
         var editLimited = emptySet<String>()
 
+        /** Segments whose save the server answers with this error code. */
+        val errorOn = mutableMapOf<String, Int>()
+
+        /** Items (by syncedAt) listed as unreadable: null. */
+        val unreadableAt = mutableSetOf<Long>()
+
         val sent = mutableListOf<String>()
         val asked = mutableListOf<Long>()
 
         override suspend fun putSegment(id: String, segment: SegmentUpload): SegmentPutResult {
             sent += id
             if (id in editLimited) throw EditLimitReachedException(resetsAt = 3_000_000L)
+            errorOn[id]?.let { throw retryFor(it) }
             return reply(id)
         }
 
@@ -141,7 +148,7 @@ class SegmentSyncTest {
             val start = page?.toInt() ?: 0
             val items = listing.filter { it.syncedAt > since }.drop(start).take(pageSize)
             val next = (start + pageSize).takeIf { it < listing.count { i -> i.syncedAt > since } }?.toString()
-            return CloudSegmentPage(items, next)
+            return CloudSegmentPage(items.map { item -> item.takeIf { it.syncedAt !in unreadableAt } }, next)
         }
     }
 
@@ -238,6 +245,40 @@ class SegmentSyncTest {
         assertEquals(listOf("a"), report.rejected)
         assertEquals(SyncState.FAILED, store.rows.getValue("a").syncState)
         assertEquals(SyncState.SYNCED, store.rows.getValue("b").syncState)
+    }
+
+    @Test
+    fun aServerErrorOnOneSegmentDoesNotStopTheOthers() = runBlocking {
+        val store =
+            FakeStore(listOf(local("a", updatedAt = 1L), local("b", updatedAt = 2L), local("c", updatedAt = 3L)))
+        val api = FakeApi().apply { errorOn["b"] = 503 }
+        val report = SegmentUploader(store, api).uploadPending(user)
+        assertEquals(2, report.synced)
+        assertEquals(listOf("b"), report.tryAgain)
+        assertEquals(SyncState.PENDING, store.rows.getValue("b").syncState)
+        assertEquals(SyncState.SYNCED, store.rows.getValue("c").syncState)
+
+        api.errorOn.clear()
+        SegmentUploader(store, api).uploadPending(user)
+        assertEquals(SyncState.SYNCED, store.rows.getValue("b").syncState)
+    }
+
+    @Test
+    fun aSlowDownOnASegmentStopsTheUpload() {
+        val store = FakeStore(listOf(local("a", updatedAt = 1L), local("b", updatedAt = 2L)))
+        val api = FakeApi().apply { errorOn["a"] = 429 }
+        assertThrows(IOException::class.java) { runBlocking { SegmentUploader(store, api).uploadPending(user) } }
+        assertEquals(listOf("a"), api.sent)
+    }
+
+    @Test
+    fun serverErrorsInARowStopTheSegmentUpload() = runBlocking {
+        val max = ServerErrorStreak.MAX_IN_A_ROW
+        val segments = (1..max + 2).map { local("$it", updatedAt = it.toLong()) }
+        val api = FakeApi().apply { segments.forEach { errorOn[it.id] = 500 } }
+        val report = SegmentUploader(FakeStore(segments), api).uploadPending(user)
+        assertEquals(max, report.tryAgain.size)
+        assertEquals(max, api.sent.size)
     }
 
     @Test
@@ -347,6 +388,39 @@ class SegmentSyncTest {
     }
 
     @Test
+    fun anUnreadableItemHoldsTheCursorAndTheRestComeDown() = runBlocking {
+        val store = FakeStore()
+        val api = FakeApi(listOf(cloud("a", syncedAt = 10L), cloud("odd", syncedAt = 20L), cloud("c", syncedAt = 30L)))
+            .apply { unreadableAt += 20L }
+        val cursor = FakeCursor()
+        val report = SegmentDownloader(store, api, cursor).downloadChanges(user)
+        assertEquals(1, report.unreadable)
+        assertEquals(setOf("a", "c"), store.rows.keys)
+        assertEquals(10L, cursor.value)
+
+        // An updated app can read it.
+        api.unreadableAt.clear()
+        SegmentDownloader(store, api, cursor).downloadChanges(user)
+        assertEquals(setOf("a", "odd", "c"), store.rows.keys)
+        assertEquals(30L, cursor.value)
+    }
+
+    @Test
+    fun aReviewIsNotDroppedWhenItsSegmentMayBeTheUnreadableItem() = runBlocking {
+        val store = FakeStore()
+        val api = FakeApi(listOf(review("a", syncedAt = 20L), cloud("a", syncedAt = 30L)))
+            .apply { unreadableAt += 30L }
+        val cursor = FakeCursor()
+        SegmentDownloader(store, api, cursor).downloadChanges(user)
+        assertEquals(19L, cursor.value) // before the review
+
+        api.unreadableAt.clear()
+        SegmentDownloader(store, api, cursor).downloadChanges(user)
+        assertEquals(SegmentStatus.PUBLIC, store.rows.getValue("a").status)
+        assertEquals(30L, cursor.value)
+    }
+
+    @Test
     fun signingOutPartWayStopsTheDownload() = runBlocking {
         val store = FakeStore()
         val cursor = FakeCursor()
@@ -410,6 +484,21 @@ class SegmentSyncTest {
         assertEquals("Hill", (page.items[0] as CloudSegment).name)
         assertEquals("SUBMITTED", (page.items[1] as CloudReview).status)
         assertEquals("next", page.nextCursor)
+    }
+
+    @Test
+    fun anUnreadableItemIsNullAndUnknownKindsAreLeftOut() {
+        val page = parseSegmentPage(
+            """
+            {"items":[
+              {"kind":"segment","id":"a","name":"No line","syncedAt":10},
+              {"kind":"leaderboard","segmentId":"a","syncedAt":11},
+              {"kind":"review","segmentId":"a","status":"PUBLIC","syncedAt":"soon"},
+              {"kind":"review","segmentId":"b","status":"PUBLIC","syncedAt":13}
+            ]}
+            """.trimIndent(),
+        )
+        assertEquals(listOf(null, null, "b"), page.items.map { (it as? CloudReview)?.segmentId })
     }
 
     @Test

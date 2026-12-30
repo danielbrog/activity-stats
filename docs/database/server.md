@@ -70,7 +70,8 @@ depend on any phone's clock being right.
 - **Listing (`GET /activities?since=…`):** a query on `bySyncedAt` for `syncedAt > since`, in pages
   of 100 with a `nextCursor` while more remain. Deleted rides are included, so deletions spread.
   Phones read back over the last 5 minutes before their saved cursor, in case a save landed just
-  as they listed.
+  as they listed. A phone doesn't move its saved cursor past a ride it has to read again (see
+  [README.md](README.md#how-sync-fits-the-two-together)).
 
 ## S3 `Tracks` bucket
 
@@ -114,8 +115,9 @@ alone, so nothing else can reach the bucket. Downloads use `GET /activities/{id}
 which returns the file itself through the API (not a link to S3), so each download can be
 counted towards the daily download limit (see `Usage`). A ride's track is uploaded once,
 before its summary, since a
-finished ride's points never change; a phone that downloads a ride without its track yet skips
-it and tries again later.
+finished ride's points never change; a phone that downloads a ride without its track yet carries
+on with the others and tries that one again later. Once the track has been missing for an hour,
+the phone moves past the ride.
 
 ## DynamoDB `Segments`
 

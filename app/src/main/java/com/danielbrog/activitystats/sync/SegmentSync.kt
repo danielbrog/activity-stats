@@ -1,5 +1,6 @@
 package com.danielbrog.activitystats.sync
 
+import com.danielbrog.activitystats.account.AccountHttp.HttpException
 import com.danielbrog.activitystats.data.SegmentEntity
 import com.danielbrog.activitystats.data.SegmentStatus
 import com.danielbrog.activitystats.data.SyncState
@@ -82,19 +83,24 @@ class SegmentUploader(private val store: SegmentSyncStore, private val api: Segm
         val limited: List<String> = emptyList(),
         /** When the server counts edits again (the next 00:00 UTC), if the limit was reached; else null. */
         val limitResetsAt: Long? = null,
+        /** Segments the server had an error with: still waiting, and worth another try soon. */
+        val tryAgain: List<String> = emptyList(),
     )
 
     /**
      * Uploads every waiting segment of [userId]. A segment the server refuses (a 4xx other than
-     * 404) is marked failed; anything that looks like trouble on the way leaves it waiting.
-     * Stops early if [stillSignedIn] turns false. Throws [IOException] on network trouble,
-     * keeping what was done so far.
+     * 404) is marked failed; anything that looks like trouble on the way, or a server error,
+     * leaves it waiting. Stops early if [stillSignedIn] turns false, or if the server errors keep
+     * coming (see [ServerErrorStreak]). Throws [IOException] on network trouble, a refused sign-in
+     * or a "slow down", keeping what was done so far.
      */
     suspend fun uploadPending(userId: String, stillSignedIn: () -> Boolean = { true }): Report {
         var synced = 0
         val rejected = mutableListOf<String>()
         val limited = mutableListOf<String>()
         var limitResetsAt: Long? = null
+        val tryAgain = mutableListOf<String>()
+        val streak = ServerErrorStreak()
 
         suspend fun notSent(segment: SegmentEntity, code: Int?) {
             if (code != null && refusesTheUpload(code)) store.markSegmentFailed(segment.id, segment.updatedAt)
@@ -108,6 +114,7 @@ class SegmentUploader(private val store: SegmentSyncStore, private val api: Segm
                 limited += segment.id
                 continue
             }
+            var serverError = false
             try {
                 when (val result = api.putSegment(segment.id, SegmentUpload.from(segment))) {
                     SegmentPutResult.Applied -> {
@@ -123,13 +130,18 @@ class SegmentUploader(private val store: SegmentSyncStore, private val api: Segm
                 // Not refused: it stays waiting, and the first sync after the reset sends it.
                 limited += segment.id
                 limitResetsAt = e.resetsAt
+            } catch (e: HttpException) {
+                if (!concernsOneItem(e.code)) throw e
+                tryAgain += segment.id
+                serverError = true
             } catch (e: RejectedException) {
                 notSent(segment, e.code)
             } catch (e: SerializationException) {
                 notSent(segment, code = null) // a reply that isn't the backend's: just wait
             }
+            if (streak.reached(serverError)) break
         }
-        return Report(synced, rejected, limited, limitResetsAt)
+        return Report(synced, rejected, limited, limitResetsAt, tryAgain)
     }
 }
 
@@ -144,6 +156,10 @@ class SegmentUploader(private val store: SegmentSyncStore, private val api: Segm
  * so a run stopped early reads it again next time. Any still without a segment at the end are
  * dropped: their segment isn't in the cloud (deleted ones are saved too), so they have nothing
  * to apply to.
+ *
+ * An item that can't be read is passed over, but the cursor isn't saved past it, so every later
+ * run (and an updated app) reads it again. Reviews without a segment aren't dropped in such a
+ * run either: the unreadable item may be their segment.
  */
 class SegmentDownloader(
     private val store: SegmentSyncStore,
@@ -154,9 +170,15 @@ class SegmentDownloader(
 
     /**
      * Segments saved new, ones updated from the cloud, reviews applied, and whether it stopped
-     * for time with more still to fetch.
+     * for time with more still to fetch. [unreadable] counts the items passed over.
      */
-    data class Report(val downloaded: Int, val updated: Int, val reviews: Int, val more: Boolean = false)
+    data class Report(
+        val downloaded: Int,
+        val updated: Int,
+        val reviews: Int,
+        val more: Boolean = false,
+        val unreadable: Int = 0,
+    )
 
     /**
      * Downloads everything changed since the last run for [userId]. Stops early if
@@ -171,14 +193,19 @@ class SegmentDownloader(
         var downloaded = 0
         var updated = 0
         var reviews = 0
+        var unreadable = 0
         val waiting = mutableListOf<Pair<CloudReview, SegmentStatus>>()
         val saved = cursor.get(userId)
         var high = saved
         var written = saved
         val since = (high - Downloader.OVERLAP_MS).coerceAtLeast(0L)
 
-        /** Saves the cursor as far as is safe: never past a review still waiting for its segment. */
+        /**
+         * Saves the cursor as far as is safe: never past a review still waiting for its segment,
+         * nor past an unreadable item (it stays where it was when the first one came).
+         */
         suspend fun saveCursor(final: Boolean = false) {
+            if (unreadable > 0) return
             val held = if (final) null else waiting.minOfOrNull { it.first.syncedAt - 1 }
             val safe = if (held == null) high else minOf(high, held)
             if (safe > written) {
@@ -190,7 +217,7 @@ class SegmentDownloader(
         do {
             val listing = api.listSegments(since, page)
             for (item in listing.items) {
-                if (!stillSignedIn()) return Report(downloaded, updated, reviews)
+                if (!stillSignedIn()) return Report(downloaded, updated, reviews, unreadable = unreadable)
                 if (now() >= deadline) {
                     // Apply what can be; anything still waiting is read again next run.
                     val iterator = waiting.iterator()
@@ -202,7 +229,11 @@ class SegmentDownloader(
                         }
                     }
                     saveCursor()
-                    return Report(downloaded, updated, reviews, more = true)
+                    return Report(downloaded, updated, reviews, more = true, unreadable = unreadable)
+                }
+                if (item == null) {
+                    unreadable++
+                    continue
                 }
                 when (item) {
                     is CloudSegment -> when (decideSegment(store.getSegment(item.id), item)) {
@@ -229,6 +260,6 @@ class SegmentDownloader(
         } while (page != null)
         for ((review, status) in waiting) if (store.applyReview(review, status)) reviews++
         saveCursor(final = true)
-        return Report(downloaded, updated, reviews)
+        return Report(downloaded, updated, reviews, unreadable = unreadable)
     }
 }

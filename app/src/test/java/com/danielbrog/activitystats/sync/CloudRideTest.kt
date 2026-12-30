@@ -1,8 +1,10 @@
 package com.danielbrog.activitystats.sync
 
 import com.danielbrog.activitystats.data.SyncState
+import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,13 +28,13 @@ class CloudRideTest {
     fun aListingIsRead() {
         val page = parsePage(reply)
         assertEquals("abc", page.nextCursor)
-        assertEquals(listOf("ride-1", "ride-2"), page.items.map { it.id })
-        val first = page.items[0]
+        assertEquals(listOf("ride-1", "ride-2"), page.items.map { it?.id })
+        val first = page.items[0]!!
         assertEquals(12_430.5, first.distanceMeters, 0.0)
         assertNull(first.elevationGainMeters)
         assertNull(first.deletedAt)
         assertEquals(3_000L, first.syncedAt)
-        assertEquals(6_000L, page.items[1].deletedAt)
+        assertEquals(6_000L, page.items[1]?.deletedAt)
     }
 
     @Test
@@ -41,8 +43,23 @@ class CloudRideTest {
     }
 
     @Test
+    fun anUnreadableRideKeepsItsPlaceAsNull() {
+        // The first ride has lost a field it needs; the second is fine.
+        val page = parsePage(reply.replace("\"title\":\"Morning ride\",", ""))
+        assertEquals(listOf(null, "ride-2"), page.items.map { it?.id })
+        assertEquals("abc", page.nextCursor)
+    }
+
+    @Test
+    fun aPageOfAnotherShapeIsASerializationError() {
+        for (body in listOf("""{"nextCursor":"x"}""", """{"items":[1]}""", "[]", "<html>Wi-Fi login</html>")) {
+            assertThrows(body, SerializationException::class.java) { parsePage(body) }
+        }
+    }
+
+    @Test
     fun aDownloadedRideIsSavedAsOwnedAndAlreadyInSync() {
-        val ride = parsePage(reply).items[0].toEntity("user-1")
+        val ride = parsePage(reply).items[0]!!.toEntity("user-1")
         assertEquals("user-1", ride.userId)
         assertEquals(SyncState.SYNCED, ride.syncState)
         // Its track is already in the cloud: this phone must never upload one for it.

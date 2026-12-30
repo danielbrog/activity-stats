@@ -143,6 +143,31 @@ internal fun outcomeOf(code: Int): Outcome = when {
     else -> Outcome.Skip
 }
 
+/**
+ * True for a server error that may only be about the one ride or segment sent, so a sync skips
+ * it, carries on and tries it again later. The other codes worth retrying (a refused sign-in,
+ * "slow down") would meet every request alike, so they stop the sync, as no answer at all does.
+ */
+internal fun concernsOneItem(code: Int) = code == 408 || code >= 500
+
+/**
+ * Tells one bad item from a server in trouble: after [MAX_IN_A_ROW] server errors with no other
+ * answer in between, a step stops sending. One per step. Plain Kotlin, unit-tested.
+ */
+internal class ServerErrorStreak {
+    private var inARow = 0
+
+    /** Call after each item sent, with whether it got a server error. True once the step should stop. */
+    fun reached(serverError: Boolean): Boolean {
+        inARow = if (serverError) inARow + 1 else 0
+        return inARow >= MAX_IN_A_ROW
+    }
+
+    companion object {
+        const val MAX_IN_A_ROW = 10
+    }
+}
+
 /** The exception for a reply worth retrying: a new sign-in for a 401, a plain HTTP error otherwise. */
 internal fun retryFor(code: Int): IOException = if (code == 401) SignInRejectedException() else HttpException(code)
 
