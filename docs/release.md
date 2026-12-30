@@ -28,7 +28,8 @@ keyPassword=...
 - Not in `local.properties`: the Secrets plugin copies every value there into `BuildConfig`,
   which would put the passwords inside the APK.
 - Without this file the release build is unsigned; with a key missing, the build fails and
-  names it. `scripts/scan_secrets.py` checks every change for the passwords.
+  names it. `scripts/scan_secrets.py` checks every commit and push for the passwords, and
+  fails if this file is missing.
 
 **Maps key.** The release key's SHA-1 must be allowed on the Maps API key, or the map is
 blank in release builds. Get it with `./gradlew :app:signingReport` (`Variant: release`), and
