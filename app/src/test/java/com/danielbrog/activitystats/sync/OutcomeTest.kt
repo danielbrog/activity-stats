@@ -3,6 +3,7 @@ package com.danielbrog.activitystats.sync
 import java.io.IOException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -20,6 +21,13 @@ class OutcomeTest {
     fun temporaryTroubleIsRetried() {
         // Sign-in, timeout, rate limit, server errors.
         listOf(401, 403, 408, 429, 500, 502, 503).forEach { assertEquals("$it", Outcome.Retry, outcomeOf(it)) }
+    }
+
+    @Test
+    fun onlyAServerErrorOrTimeoutConcernsOneItem() {
+        listOf(408, 500, 502, 503, 504).forEach { assertTrue("$it", concernsOneItem(it)) }
+        // A refused sign-in and "slow down" would meet every request alike.
+        listOf(401, 403, 429).forEach { assertFalse("$it", concernsOneItem(it)) }
     }
 
     @Test

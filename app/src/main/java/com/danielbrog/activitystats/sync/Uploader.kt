@@ -1,5 +1,6 @@
 package com.danielbrog.activitystats.sync
 
+import com.danielbrog.activitystats.account.AccountHttp.HttpException
 import com.danielbrog.activitystats.data.ActivityEntity
 import com.danielbrog.activitystats.location.GpsData
 import java.io.IOException
@@ -61,15 +62,19 @@ class Uploader(
         val editLimited: List<String> = emptyList(),
         /** When the server counts edits again (the next 00:00 UTC), if that limit was reached; else null. */
         val editLimitResetsAt: Long? = null,
+        /** Rides the server had an error with: still waiting, and worth another try soon. */
+        val tryAgain: List<String> = emptyList(),
     )
 
     /**
      * Uploads every waiting ride of [userId], oldest first. A ride the server refuses (a 4xx) is
      * marked failed; a reply that looks like trouble on the way rather than with the ride (a
-     * redirect, a missing route, a garbled body) leaves it waiting. Either way the rest carry on. Stops early if [stillSignedIn] turns false, so a sign-out
+     * redirect, a missing route, a garbled body) leaves it waiting, and so does a server error
+     * (see [concernsOneItem]). Either way the rest carry on, unless the server errors keep coming
+     * (see [ServerErrorStreak]). Stops early if [stillSignedIn] turns false, so a sign-out
      * or a switch to another account never sends one account's rides under another's sign-in.
-     * Throws [IOException] on network trouble, leaving the rides done so far synced and the
-     * rest waiting, for the next run.
+     * Throws [IOException] on network trouble, a refused sign-in or a "slow down", leaving the
+     * rides done so far synced and the rest waiting, for the next run.
      */
     suspend fun uploadPending(userId: String, stillSignedIn: () -> Boolean = { true }): Report {
         var synced = 0
@@ -78,6 +83,8 @@ class Uploader(
         var limitResetsAt: Long? = null
         val editLimited = mutableListOf<String>()
         var editLimitResetsAt: Long? = null
+        val tryAgain = mutableListOf<String>()
+        val streak = ServerErrorStreak()
 
         /** Notes a ride not sent; parks it as failed only if the server clearly refused it. */
         suspend fun notSent(ride: ActivityEntity, code: Int?) {
@@ -101,6 +108,7 @@ class Uploader(
                 editLimited += ride.id
                 continue
             }
+            var serverError = false
             try {
                 if (isNewRide) {
                     val points = store.pointsFor(ride.id)
@@ -130,6 +138,10 @@ class Uploader(
                 // The same, for the day's edits.
                 editLimited += ride.id
                 editLimitResetsAt = e.resetsAt
+            } catch (e: HttpException) {
+                if (!concernsOneItem(e.code)) throw e
+                tryAgain += ride.id
+                serverError = true
             } catch (e: RejectedException) {
                 notSent(ride, e.code)
             } catch (e: SerializationException) {
@@ -137,8 +149,9 @@ class Uploader(
                 // ride's fault, so it just waits for the next sync.
                 notSent(ride, code = null)
             }
+            if (streak.reached(serverError)) break
         }
-        return Report(synced, rejected, limited, limitResetsAt, editLimited, editLimitResetsAt)
+        return Report(synced, rejected, limited, limitResetsAt, editLimited, editLimitResetsAt, tryAgain)
     }
 }
 

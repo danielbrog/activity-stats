@@ -96,26 +96,27 @@ data class CloudReview(
     override val syncedAt: Long,
 ) : CloudSegmentItem
 
-/** One page of `GET /segments`, oldest `syncedAt` first; [nextCursor] is null on the last page. */
-data class CloudSegmentPage(val items: List<CloudSegmentItem>, val nextCursor: String? = null)
-
-/** A page's outer shape, read by a serializer so any other shape is a SerializationException. */
-@Serializable
-private class RawSegmentPage(val items: List<JsonObject>, val nextCursor: String? = null)
+/**
+ * One page of `GET /segments`, oldest `syncedAt` first; [nextCursor] is null on the last page. A
+ * null item is one this version couldn't read, keeping its place as in [CloudPage].
+ */
+data class CloudSegmentPage(val items: List<CloudSegmentItem?>, val nextCursor: String? = null)
 
 /**
  * Reads a page of `GET /segments`. Items are told apart by `kind`; one of a kind this version
  * doesn't know is skipped, so a newer server can add kinds without breaking older phones (see
- * [SEGMENT_LISTING_VERSION]). Throws a SerializationException if the page isn't what the
- * backend sends, as for rides.
+ * [SEGMENT_LISTING_VERSION]). One of a known kind that can't be read is null. Throws a
+ * SerializationException if it isn't a page at all, as for rides.
  */
 internal fun parseSegmentPage(body: String): CloudSegmentPage {
-    val raw = RideSummary.json.decodeFromString(RawSegmentPage.serializer(), body)
-    val items = raw.items.mapNotNull { item ->
-        when (item.kindOf()) {
-            "segment" -> RideSummary.json.decodeFromJsonElement(CloudSegment.serializer(), item)
-            "review" -> RideSummary.json.decodeFromJsonElement(CloudReview.serializer(), item)
-            else -> null
+    val raw = RideSummary.json.decodeFromString(RawPage.serializer(), body)
+    val items = buildList<CloudSegmentItem?> {
+        for (item in raw.items) {
+            when (item.kindOf()) {
+                "segment" -> add(item.readOrNull(CloudSegment.serializer()))
+                "review" -> add(item.readOrNull(CloudReview.serializer()))
+                else -> Unit // an unknown kind: left out
+            }
         }
     }
     return CloudSegmentPage(items, raw.nextCursor)
