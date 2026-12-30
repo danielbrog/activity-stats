@@ -1,0 +1,11 @@
+#!/bin/sh
+# Scans every commit GitHub doesn't have yet and stops the push unless it ends in CLEAN. The
+# commit hook can't be enough: it can be off or missing, and a value that a later commit
+# removes would still be published.
+#
+# A commit with a finding has to be rewritten. Removing the value in a new commit isn't a fix.
+
+. "$(dirname "$0")/run-scan.sh"
+
+# Git lists what is being pushed on standard input, which the scan reads.
+run_scan --pre-push

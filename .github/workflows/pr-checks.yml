@@ -1,5 +1,6 @@
 # The checks release-checker runs locally, on GitHub's machines: app build, unit tests,
-# on-device test compile, ktlint and lint; backend type check and tests; the secret scan.
+# on-device test compile, ktlint and lint; backend type check and tests; the secret scan
+# and its tests.
 # Jobs are picked from the changed paths, like release-checker does. A job skipped by its
 # `if:` counts as passed for branch protection, so docs-only PRs can still merge.
 name: PR checks
@@ -114,7 +115,8 @@ jobs:
         run: npm test
 
   # Always runs. CI has none of the git-ignored files, so this only catches the fixed
-  # patterns (keys, emails, account ids); the local scan also knows the real values.
+  # patterns (keys, emails, account ids); the local scan also knows the real values. That is
+  # what --allow-missing is for: anywhere else, a missing file fails the scan.
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -131,4 +133,6 @@ jobs:
           else
             base="${{ github.event.before }}"
           fi
-          python3 -I scripts/scan_secrets.py "$base"
+          python3 -I scripts/scan_secrets.py --allow-missing "$base"
+      - name: Tests of the scan and the git hooks
+        run: python3 -I scripts/test_scan_secrets.py
