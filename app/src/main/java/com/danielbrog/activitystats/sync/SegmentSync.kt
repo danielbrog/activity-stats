@@ -12,8 +12,11 @@ interface SegmentSyncStore {
     /** Your segments waiting to upload, oldest edit first. */
     suspend fun pendingSegmentUploads(userId: String): List<SegmentEntity>
 
-    /** Marks it synced, unless it was edited after [sentUpdatedAt] (then it goes up again). */
-    suspend fun markSegmentSynced(id: String, sentUpdatedAt: Long)
+    /**
+     * Marks it synced, unless it was edited after [sentUpdatedAt] (then it goes up again). It takes
+     * [storedUpdatedAt], the edit time the server stored.
+     */
+    suspend fun markSegmentSynced(id: String, sentUpdatedAt: Long, storedUpdatedAt: Long)
 
     /** Marks it failed, unless it was edited after [sentUpdatedAt]. */
     suspend fun markSegmentFailed(id: String, sentUpdatedAt: Long)
@@ -117,8 +120,9 @@ class SegmentUploader(private val store: SegmentSyncStore, private val api: Segm
             var serverError = false
             try {
                 when (val result = api.putSegment(segment.id, SegmentUpload.from(segment))) {
-                    SegmentPutResult.Applied -> {
-                        store.markSegmentSynced(segment.id, segment.updatedAt)
+                    is SegmentPutResult.Applied -> {
+                        val stored = result.storedUpdatedAt ?: segment.updatedAt
+                        store.markSegmentSynced(segment.id, segment.updatedAt, stored)
                         synced++
                     }
                     // If the phone's copy changed meanwhile, it is newer still and goes up next time.

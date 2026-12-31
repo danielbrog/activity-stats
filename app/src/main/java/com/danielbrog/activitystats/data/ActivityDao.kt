@@ -29,10 +29,12 @@ abstract class ActivityDao {
     abstract fun observeActivity(id: String): Flow<ActivityEntity?>
 
     // Edits bump updatedAt so sync can tell which copy is newer, and turn an already synced
-    // (or refused) activity back to PENDING so the change gets uploaded.
+    // (or refused) activity back to PENDING so the change gets uploaded. The new updatedAt is
+    // always later than the last one, even if the phone's clock has gone back since: an edit
+    // that looked older than the cloud's copy would be undone by the next sync.
 
     @Query(
-        "UPDATE activities SET title = :title, updatedAt = :now, " +
+        "UPDATE activities SET title = :title, updatedAt = MAX(:now, updatedAt + 1), " +
             "syncState = CASE WHEN syncState IN (${SyncStateSql.SYNCED}, ${SyncStateSql.FAILED}) " +
             "THEN ${SyncStateSql.PENDING} " +
             "ELSE syncState END WHERE id = :id",
@@ -41,7 +43,7 @@ abstract class ActivityDao {
 
     /** Soft delete: the row stays, marked with when it was deleted. */
     @Query(
-        "UPDATE activities SET deletedAt = :now, updatedAt = :now, " +
+        "UPDATE activities SET deletedAt = :now, updatedAt = MAX(:now, updatedAt + 1), " +
             "syncState = CASE WHEN syncState IN (${SyncStateSql.SYNCED}, ${SyncStateSql.FAILED}) " +
             "THEN ${SyncStateSql.PENDING} " +
             "ELSE syncState END WHERE id = :id",
@@ -50,7 +52,7 @@ abstract class ActivityDao {
 
     /** Undoes a soft delete. */
     @Query(
-        "UPDATE activities SET deletedAt = NULL, updatedAt = :now, " +
+        "UPDATE activities SET deletedAt = NULL, updatedAt = MAX(:now, updatedAt + 1), " +
             "syncState = CASE WHEN syncState IN (${SyncStateSql.SYNCED}, ${SyncStateSql.FAILED}) " +
             "THEN ${SyncStateSql.PENDING} " +
             "ELSE syncState END WHERE id = :id",
@@ -116,12 +118,17 @@ abstract class ActivityDao {
     /**
      * Marks a ride synced, but only if it hasn't changed since the copy at [sentUpdatedAt] was
      * sent. A rename made during the upload keeps it PENDING, so the rename goes up next time.
+     * [storedUpdatedAt] is the edit time the server stored, earlier than the one sent if this
+     * phone's clock was ahead. The ride takes it, so the two copies agree, and a deletion time
+     * is brought back to it too.
      */
     @Query(
-        "UPDATE activities SET syncState = ${SyncStateSql.SYNCED} " +
+        "UPDATE activities SET updatedAt = :storedUpdatedAt, " +
+            "deletedAt = CASE WHEN deletedAt > :storedUpdatedAt THEN :storedUpdatedAt ELSE deletedAt END, " +
+            "syncState = ${SyncStateSql.SYNCED} " +
             "WHERE id = :id AND updatedAt = :sentUpdatedAt AND syncState = ${SyncStateSql.PENDING}",
     )
-    abstract suspend fun markSynced(id: String, sentUpdatedAt: Long): Int
+    abstract suspend fun markSynced(id: String, sentUpdatedAt: Long, storedUpdatedAt: Long): Int
 
     /**
      * Takes the cloud's copy of the fields a ride can be edited in and marks the ride synced,

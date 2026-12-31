@@ -62,12 +62,18 @@ abstract class SegmentDao {
     @Query("SELECT * FROM segments WHERE userId = :userId AND syncState = ${SyncStateSql.PENDING} ORDER BY updatedAt")
     abstract suspend fun pendingUploads(userId: String): List<SegmentEntity>
 
-    /** Synced, unless it was edited after the copy that was sent ([sentUpdatedAt]). */
+    /**
+     * Synced, unless it was edited after the copy that was sent ([sentUpdatedAt]). Takes the edit
+     * time the server stored, and brings later times back to it, as for rides.
+     */
     @Query(
-        "UPDATE segments SET syncState = ${SyncStateSql.SYNCED} " +
+        "UPDATE segments SET updatedAt = :storedUpdatedAt, " +
+            "createdAt = CASE WHEN createdAt > :storedUpdatedAt THEN :storedUpdatedAt ELSE createdAt END, " +
+            "deletedAt = CASE WHEN deletedAt > :storedUpdatedAt THEN :storedUpdatedAt ELSE deletedAt END, " +
+            "syncState = ${SyncStateSql.SYNCED} " +
             "WHERE id = :id AND updatedAt = :sentUpdatedAt AND syncState = ${SyncStateSql.PENDING}",
     )
-    abstract suspend fun markSynced(id: String, sentUpdatedAt: Long): Int
+    abstract suspend fun markSynced(id: String, sentUpdatedAt: Long, storedUpdatedAt: Long): Int
 
     /** Failed (refused by the server), unless it was edited after the copy that was sent. */
     @Query(
@@ -130,7 +136,7 @@ abstract class SegmentDao {
      * (so an unchanged name isn't an edit that needs uploading).
      */
     @Query(
-        "UPDATE segments SET name = :name, updatedAt = :now, " +
+        "UPDATE segments SET name = :name, updatedAt = MAX(:now, updatedAt + 1), " +
             "syncState = CASE WHEN syncState IN (${SyncStateSql.SYNCED}, ${SyncStateSql.FAILED}) " +
             "THEN ${SyncStateSql.PENDING} " +
             "ELSE syncState END WHERE id = :id AND name IS NOT :name",
@@ -139,7 +145,7 @@ abstract class SegmentDao {
 
     /** Soft delete: the row and its efforts stay, marked with when it was deleted. */
     @Query(
-        "UPDATE segments SET deletedAt = :now, updatedAt = :now, " +
+        "UPDATE segments SET deletedAt = :now, updatedAt = MAX(:now, updatedAt + 1), " +
             "syncState = CASE WHEN syncState IN (${SyncStateSql.SYNCED}, ${SyncStateSql.FAILED}) " +
             "THEN ${SyncStateSql.PENDING} " +
             "ELSE syncState END WHERE id = :id",
@@ -148,7 +154,7 @@ abstract class SegmentDao {
 
     /** Undoes a soft delete; its efforts come back with it. */
     @Query(
-        "UPDATE segments SET deletedAt = NULL, updatedAt = :now, " +
+        "UPDATE segments SET deletedAt = NULL, updatedAt = MAX(:now, updatedAt + 1), " +
             "syncState = CASE WHEN syncState IN (${SyncStateSql.SYNCED}, ${SyncStateSql.FAILED}) " +
             "THEN ${SyncStateSql.PENDING} " +
             "ELSE syncState END WHERE id = :id",

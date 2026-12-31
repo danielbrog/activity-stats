@@ -12,9 +12,13 @@ const USAGE_TABLE = requireEnv('USAGE_TABLE_NAME');
  * PUT /activities/{id}: saves a ride summary for the signed-in user.
  *
  * The newer copy wins: the save only goes through if there is no stored copy, or the
- * stored one's updatedAt is not newer than this one's. Sending the same copy twice stores
- * nothing new, but counts as an edit again (see below). If the stored copy is newer, nothing changes and it comes back with a 409, so
- * the app can take it instead. syncedAt is stamped here, from the server's clock.
+ * stored one's updatedAt is not newer than this one's. Sending the same copy twice is harmless,
+ * but counts as an edit again (see below). If the stored copy is newer, nothing changes and it
+ * comes back with a 409, so the app can take it instead. syncedAt is stamped here, from the
+ * server's clock.
+ *
+ * An edit or deletion time later than that clock (the phone's was ahead) is stored as syncedAt,
+ * so it can't beat every later edit. The reply carries the updatedAt stored, for the phone to keep.
  *
  * A summary that makes a live ride (none stored yet, or only a deleted copy) counts towards
  * the week's limit like a track does (see claimRideSlot), so sending summaries alone can't get
@@ -46,16 +50,26 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
   }
 
   const syncedAt = Date.now();
+  const { deletedAt } = parsed.value;
+  const updatedAt = Math.min(parsed.value.updatedAt, syncedAt);
   try {
     await db.send(
       new PutCommand({
         TableName: TABLE,
-        Item: { ...parsed.value, userId, activityId, syncedAt },
-        ConditionExpression: 'attribute_not_exists(activityId) OR updatedAt <= :updatedAt',
-        ExpressionAttributeValues: { ':updatedAt': parsed.value.updatedAt },
+        Item: {
+          ...parsed.value,
+          updatedAt,
+          deletedAt: deletedAt === null ? null : Math.min(deletedAt, syncedAt),
+          userId,
+          activityId,
+          syncedAt,
+        },
+        // The stored edit time counts as no later than its save (see withCappedEditTime).
+        ConditionExpression: 'attribute_not_exists(activityId) OR updatedAt <= :updatedAt OR syncedAt <= :updatedAt',
+        ExpressionAttributeValues: { ':updatedAt': updatedAt },
       }),
     );
-    return json(200, { applied: true, syncedAt });
+    return json(200, { applied: true, syncedAt, updatedAt });
   } catch (e) {
     if (!(e instanceof ConditionalCheckFailedException)) throw e;
     // An up-to-date read: the copy that just won must come back, not an older one. There are

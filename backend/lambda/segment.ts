@@ -1,4 +1,4 @@
-import { ACTIVITY_TYPES } from './shared';
+import { ACTIVITY_TYPES, withCappedEditTime } from './shared';
 
 /**
  * A personal segment as the app sends it: the rider-owned fields only (see
@@ -63,23 +63,15 @@ export function reviewSegmentIdOf(sk: unknown): string | null {
 const SEGMENT_FIELDS = ['name', 'path', 'distanceMeters', 'sport', 'createdAt', 'updatedAt', 'deletedAt', 'syncedAt'] as const;
 const REVIEW_FIELDS = ['status', 'submittedAt', 'decidedAt', 'reviewNote', 'verifiedSegmentId', 'syncedAt'] as const;
 
-/** A phone's clock can be off, but not by more than this: a time further ahead is refused. */
-export const MAX_CLOCK_AHEAD_MS = 24 * 60 * 60 * 1000;
-
 type Result = { ok: true; value: SegmentBody } | { ok: false; message: string };
 
 const isTime = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
-/**
- * A time no further ahead than [MAX_CLOCK_AHEAD_MS]: a phone with a wildly wrong clock could
- * otherwise stamp a year far ahead, and every honest edit after it would be "older" forever.
- */
-const isRecentTime = (v: unknown, now: number): v is number => isTime(v) && v <= now + MAX_CLOCK_AHEAD_MS;
 
 /**
  * Checks a request body field by field and keeps only the rider's fields, so nothing extra
  * (a userId, a status, a verified id) can be slipped into the stored item.
  */
-export function parseSegment(body: string | undefined, isBase64Encoded = false, now = Date.now()): Result {
+export function parseSegment(body: string | undefined, isBase64Encoded = false): Result {
   if (!body) return { ok: false, message: 'Missing body' };
   let data: Record<string, unknown>;
   try {
@@ -108,8 +100,8 @@ export function parseSegment(body: string | undefined, isBase64Encoded = false, 
     return bad('distanceMeters');
   }
   if (typeof sport !== 'string' || !(ACTIVITY_TYPES as readonly string[]).includes(sport)) return bad('sport');
-  if (!isRecentTime(createdAt, now)) return bad('createdAt');
-  if (!isRecentTime(updatedAt, now) || updatedAt === 0) return bad('updatedAt');
+  if (!isTime(createdAt)) return bad('createdAt');
+  if (!isTime(updatedAt) || updatedAt === 0) return bad('updatedAt');
   if (deletedAt !== null && deletedAt !== undefined && !isTime(deletedAt)) return bad('deletedAt');
 
   return {
@@ -135,8 +127,9 @@ export function parseSegment(body: string | undefined, isBase64Encoded = false, 
 export function segmentItemToApi(item: Record<string, unknown>): Record<string, unknown> | null {
   const match = typeof item.sk === 'string' ? SORT_KEY.exec(item.sk) : null;
   if (!match) return null;
+  const capped = withCappedEditTime(item);
   const pick = (fields: readonly string[]) =>
-    Object.fromEntries(fields.filter((f) => f in item).map((f) => [f, item[f]]));
+    Object.fromEntries(fields.filter((f) => f in capped).map((f) => [f, capped[f]]));
   return match[2]
     ? { kind: 'review', segmentId: match[1], ...pick(REVIEW_FIELDS) }
     : { kind: 'segment', id: match[1], ...pick(SEGMENT_FIELDS) };

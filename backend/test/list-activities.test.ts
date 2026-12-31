@@ -24,6 +24,19 @@ describe('GET /activities', () => {
     expect(input.Limit).toBe(PAGE_SIZE);
   });
 
+  test('a ride dated after its save, by a phone whose clock was ahead, is listed with the time of the save', async () => {
+    db.on(QueryCommand).resolves({
+      Items: [
+        { userId: USER, activityId: 'ahead', updatedAt: 900, syncedAt: 200 },
+        { userId: USER, activityId: 'normal', updatedAt: 150, syncedAt: 200 },
+      ],
+    });
+    expect(body(await list()).items).toEqual([
+      { id: 'ahead', updatedAt: 200, syncedAt: 200 },
+      { id: 'normal', updatedAt: 150, syncedAt: 200 },
+    ]);
+  });
+
   test('pages with a cursor that continues where the last page stopped', async () => {
     const lastKey = { userId: USER, activityId: RIDE_ID, syncedAt: 300 };
     db.on(QueryCommand).resolvesOnce({ Items: [], LastEvaluatedKey: lastKey }).resolves({ Items: [] });

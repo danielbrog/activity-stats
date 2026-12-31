@@ -56,8 +56,8 @@ User data. Synced (summary to DynamoDB, points to S3 as a track file).
 | `maxSpeedMps` | REAL | no | `0` | |
 | `elevationGainMeters` | REAL | yes | | total climbing; null until worked out |
 | `title` | TEXT | no | | 1–60 characters (`RideTitle`) |
-| `updatedAt` | INTEGER | no | | bumped on every edit; sync's "newest wins" compares it |
-| `deletedAt` | INTEGER | yes | | soft delete |
+| `updatedAt` | INTEGER | no | | later on every edit; sync's "newest wins" compares it |
+| `deletedAt` | INTEGER | yes | | soft delete: the phone's time then, or the server's if that was earlier |
 | `syncState` | TEXT | no | `'LOCAL_ONLY'` | `LOCAL_ONLY` (no account) · `PENDING` (waiting to upload) · `SYNCED` · `FAILED` (server refused it) |
 | `trackUploaded` | INTEGER (bool) | no | `0` | the track file is in the cloud; uploaded once, since a finished ride's points never change |
 | `minLatitude`, `maxLatitude`, `minLongitude`, `maxLongitude` | REAL | yes | | box around the kept fixes, for segment matching; null while recording, with no kept fixes, or saved before version 7 |
@@ -65,7 +65,10 @@ User data. Synced (summary to DynamoDB, points to S3 as a track file).
 Indexes: `endedAt`, `startedAt`.
 
 Edits (`rename`, soft delete, restore) bump `updatedAt` and move `SYNCED` or `FAILED` back to
-`PENDING`, so the change is uploaded.
+`PENDING`, so the change is uploaded. The new `updatedAt` is the phone's time, or 1 ms after the
+last one if that is later, so an edit is never older than the one before, even if the clock has gone
+back. Once uploaded, the row takes the edit time the server stored, which is earlier than the one
+sent if the phone's clock was ahead (see [server.md](server.md)).
 
 ## `track_points`: every GPS fix of every ride
 
@@ -119,7 +122,7 @@ it does rides. A segment is 100 m to 100 km long, the server's limits.
 | `name` | TEXT | no | | 1–60 characters (`SegmentName`) |
 | `path` | TEXT | no | | the line, start to end, as a Google encoded polyline, simplified to 5 m |
 | `distanceMeters` | REAL | no | | as ridden on the ride it was made from, before simplifying; the distance shown |
-| `createdAt`, `updatedAt` | INTEGER | no | | |
+| `createdAt`, `updatedAt` | INTEGER | no | | as for rides; both take the server's time if they were ahead of it |
 | `deletedAt` | INTEGER | yes | | soft delete; Undo restores it with its efforts |
 | `syncState` | TEXT | no | `'LOCAL_ONLY'` | as for rides |
 | `sport` | TEXT | no | `'ride'` | the type of the ride it was made from; only rides of this type are matched |

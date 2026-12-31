@@ -42,7 +42,8 @@ its own error page. Outcomes use `401`, `400`, `409`, `410` and `422`.
 
 **Two clocks.** `updatedAt` comes from the phone and decides which copy is newer. `syncedAt` is
 stamped by the server on every save, and is what "changed since" compares, so a phone with a
-wrong clock can't make another device miss a change.
+wrong clock can't make another device miss a change. A phone's edit time is never stored
+later than `syncedAt`, so a clock that is ahead can't make later edits look old.
 
 **Limits per account**, for testing, in [`lambda/usage.ts`](lambda/usage.ts):
 

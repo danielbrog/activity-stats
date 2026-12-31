@@ -1,4 +1,4 @@
-import { ACTIVITY_TYPES } from './shared';
+import { ACTIVITY_TYPES, withCappedEditTime } from './shared';
 
 /**
  * A ride summary as the app sends it, matching the app's ActivityEntity minus the fields the
@@ -82,6 +82,6 @@ export function parseSummary(body: string | undefined, isBase64Encoded = false):
 
 /** A stored item as the app receives it: `id` in place of the table's keys. */
 export function toApi(item: Record<string, unknown>): Record<string, unknown> {
-  const { userId: _owner, activityId, ...rest } = item;
+  const { userId: _owner, activityId, ...rest } = withCappedEditTime(item);
   return { id: activityId, ...rest };
 }

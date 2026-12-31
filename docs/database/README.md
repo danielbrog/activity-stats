@@ -34,7 +34,9 @@ Where Activity Stats keeps its data, and how the phone and the cloud stay in ste
 ## How sync fits the two together
 
 1. **Up:** rides waiting to upload (`syncState = PENDING`) send their track file first (once),
-   then their summary. The cloud keeps whichever copy has the newer `updatedAt`.
+   then their summary. The cloud keeps whichever copy has the newer `updatedAt`. It never stores
+   an edit time later than its own clock, and the phone takes the time it stored, so a phone
+   whose clock was ahead can't make later edits look old.
 2. **Down:** the phone asks for rides the server has saved since its last look (by the server's
    own `syncedAt` clock), saves new ones with their tracks, and takes newer cloud copies of ones
    it has.

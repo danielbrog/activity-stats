@@ -77,7 +77,46 @@ describe('PUT /activities/{id}', () => {
     const input = db.commandCalls(PutCommand)[0].args[0].input;
     expect(input.Item).toMatchObject({ userId: USER, activityId: RIDE_ID, title: 'Morning ride' });
     expect(input.Item!.syncedAt).toBeGreaterThanOrEqual(before);
-    expect(input.ConditionExpression).toBe('attribute_not_exists(activityId) OR updatedAt <= :updatedAt');
+    expect(input.ConditionExpression).toBe(
+      'attribute_not_exists(activityId) OR updatedAt <= :updatedAt OR syncedAt <= :updatedAt',
+    );
+  });
+
+  test('an edit or deletion time ahead of the server is stored as the time of the save, and sent back', async () => {
+    db.on(PutCommand).resolves({});
+    const ahead = Date.now() + 3 * 24 * 60 * 60 * 1000;
+    const result = await put(summary({ updatedAt: ahead, deletedAt: ahead - 1 }));
+
+    expect(status(result)).toBe(200);
+    const input = db.commandCalls(PutCommand)[0].args[0].input;
+    const { syncedAt } = input.Item!;
+    expect(syncedAt).toBeLessThan(ahead - 1);
+    expect(input.Item).toMatchObject({ updatedAt: syncedAt, deletedAt: syncedAt });
+    expect(input.ExpressionAttributeValues).toEqual({ ':updatedAt': syncedAt });
+    expect(body(result)).toEqual({ applied: true, syncedAt, updatedAt: syncedAt });
+  });
+
+  test('past times are stored as sent, and a live ride stays live', async () => {
+    db.on(PutCommand).resolves({});
+    const live = await put(summary({ updatedAt: 1_700_000_200_000, deletedAt: null }));
+    await put(summary({ updatedAt: 1_700_000_200_000, deletedAt: 1_700_000_100_000 }));
+    const items = db.commandCalls(PutCommand).map((c) => c.args[0].input.Item);
+    expect(items[0]).toMatchObject({ updatedAt: 1_700_000_200_000, deletedAt: null });
+    expect(items[1]).toMatchObject({ updatedAt: 1_700_000_200_000, deletedAt: 1_700_000_100_000 });
+    expect(body(live).updatedAt).toBe(1_700_000_200_000);
+  });
+
+  test("the ride's own start and end are stored as recorded, even ahead of the server", async () => {
+    db.on(PutCommand).resolves({});
+    const ahead = Date.now() + 3 * 24 * 60 * 60 * 1000;
+    expect(status(await put(summary({ startedAt: ahead, endedAt: ahead + 1 })))).toBe(200);
+    expect(db.commandCalls(PutCommand)[0].args[0].input.Item).toMatchObject({ startedAt: ahead, endedAt: ahead + 1 });
+  });
+
+  test('a stored copy dated after its save comes back with the time of the save', async () => {
+    db.on(PutCommand).rejects(new ConditionalCheckFailedException({ message: 'stale', $metadata: {} }));
+    db.on(GetCommand).resolves({ Item: { userId: USER, activityId: RIDE_ID, updatedAt: 900, syncedAt: 90 } });
+    expect(body(await put(summary({ updatedAt: 5 }))).current).toEqual({ id: RIDE_ID, updatedAt: 90, syncedAt: 90 });
   });
 
   test('ignores a userId or other unknown fields in the body', async () => {

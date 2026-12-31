@@ -46,7 +46,8 @@ describe('PUT /segments/{id}', () => {
     expect(input.Item).toMatchObject({ userId: USER, sk: `SEG#${SEGMENT_ID}`, name: 'Bayview climb', sport: 'ride' });
     expect(input.Item!.syncedAt).toBeGreaterThanOrEqual(before);
     expect(input.ConditionExpression).toBe(
-      'attribute_not_exists(sk) OR (updatedAt <= :updatedAt AND #path = :path AND sport = :sport)',
+      'attribute_not_exists(sk) OR ' +
+        '((updatedAt <= :updatedAt OR syncedAt <= :updatedAt) AND #path = :path AND sport = :sport)',
     );
   });
 
@@ -61,7 +62,7 @@ describe('PUT /segments/{id}', () => {
   test('returns the stored copy with a 409 when it is newer', async () => {
     db.on(PutCommand).rejects(stale());
     db.on(GetCommand).resolves({
-      Item: { userId: USER, sk: `SEG#${SEGMENT_ID}`, ...segment({ name: 'Renamed', updatedAt: 9_000 }), syncedAt: 1 },
+      Item: { userId: USER, sk: `SEG#${SEGMENT_ID}`, ...segment({ name: 'Renamed', updatedAt: 9_000 }), syncedAt: 10_000 },
     });
     const result = await put(segment({ updatedAt: 5_000 }));
 
@@ -99,11 +100,31 @@ describe('PUT /segments/{id}', () => {
     expect(db.commandCalls(PutCommand)).toHaveLength(0);
   });
 
-  test('a time more than a day ahead is refused, so a wrong clock cannot lock a segment', async () => {
-    const tooFar = Date.now() + 2 * 24 * 60 * 60 * 1000;
-    expect(status(await put(segment({ updatedAt: tooFar })))).toBe(400);
-    expect(status(await put(segment({ createdAt: tooFar })))).toBe(400);
-    expect(db.commandCalls(PutCommand)).toHaveLength(0);
+  test('a time ahead of the server is stored as the time of the save, so a wrong clock cannot lock a segment', async () => {
+    db.on(PutCommand).resolves({});
+    const ahead = Date.now() + 2 * 24 * 60 * 60 * 1000;
+    const result = await put(segment({ createdAt: ahead, updatedAt: ahead, deletedAt: ahead }));
+
+    expect(status(result)).toBe(200);
+    const input = db.commandCalls(PutCommand)[0].args[0].input;
+    const { syncedAt } = input.Item!;
+    expect(syncedAt).toBeLessThan(ahead);
+    expect(input.Item).toMatchObject({ createdAt: syncedAt, updatedAt: syncedAt, deletedAt: syncedAt });
+    expect(input.ExpressionAttributeValues![':updatedAt']).toBe(syncedAt);
+    expect(body(result)).toEqual({ applied: true, syncedAt, updatedAt: syncedAt });
+  });
+
+  test('a stored copy dated after its save comes back with the time of the save', async () => {
+    db.on(PutCommand).rejects(stale());
+    db.on(GetCommand).resolves({
+      Item: { userId: USER, sk: `SEG#${SEGMENT_ID}`, ...segment({ updatedAt: 9_000 }), syncedAt: 8_000 },
+    });
+    const newer = await put(segment({ updatedAt: 5_000 }));
+    expect(status(newer)).toBe(409);
+    expect(body(newer).current.updatedAt).toBe(8_000);
+    const lineChanged = await put(segment({ updatedAt: 5_000, sport: 'run' }));
+    expect(status(lineChanged)).toBe(400);
+    expect(body(lineChanged).current.updatedAt).toBe(8_000);
   });
 
   test('the name is saved trimmed', async () => {

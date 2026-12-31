@@ -59,5 +59,18 @@ internal fun parseConflict(body: String): CloudCopy? =
     // decodeFromString doesn't suspend, so runCatching can't swallow a coroutine cancellation.
     runCatching { RideSummary.json.decodeFromString(Conflict.serializer(), body).current }.getOrNull()
 
+/**
+ * The edit time the server stored, from a 200 reply to `PUT /activities/{id}` or
+ * `PUT /segments/{id}`: `{"applied":true,"updatedAt":…}`. Earlier than the one sent if this
+ * phone's clock was ahead of the server's. Null when the reply has none (an older backend) or
+ * can't be read: it was saved all the same.
+ */
+internal fun parseStoredUpdatedAt(body: String): Long? =
+    // decodeFromString doesn't suspend, so runCatching can't swallow a coroutine cancellation.
+    runCatching { RideSummary.json.decodeFromString(Saved.serializer(), body).updatedAt }.getOrNull()
+
+@Serializable
+private data class Saved(val updatedAt: Long? = null)
+
 @Serializable
 private data class Conflict(val current: CloudCopy? = null)

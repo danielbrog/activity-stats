@@ -59,12 +59,17 @@ class SegmentSyncTest {
         override suspend fun pendingSegmentUploads(userId: String) =
             rows.values.filter { it.userId == userId && it.syncState == SyncState.PENDING }.sortedBy { it.updatedAt }
 
-        override suspend fun markSegmentSynced(id: String, sentUpdatedAt: Long) {
+        override suspend fun markSegmentSynced(id: String, sentUpdatedAt: Long, storedUpdatedAt: Long) {
             val s = rows.getValue(id)
             if (s.updatedAt == sentUpdatedAt &&
                 s.syncState == SyncState.PENDING
             ) {
-                rows[id] = s.copy(syncState = SyncState.SYNCED)
+                rows[id] = s.copy(
+                    createdAt = s.createdAt.coerceAtMost(storedUpdatedAt),
+                    updatedAt = storedUpdatedAt,
+                    deletedAt = s.deletedAt?.coerceAtMost(storedUpdatedAt),
+                    syncState = SyncState.SYNCED,
+                )
             }
         }
 
@@ -122,7 +127,7 @@ class SegmentSyncTest {
     private class FakeApi(
         val listing: List<CloudSegmentItem> = emptyList(),
         val pageSize: Int = 100,
-        val reply: (String) -> SegmentPutResult = { SegmentPutResult.Applied },
+        val reply: (String) -> SegmentPutResult = { SegmentPutResult.Applied() },
     ) : SegmentSyncApi {
         /** Segments whose save the server refuses because the day's edits are used up. */
         var editLimited = emptySet<String>()
@@ -169,6 +174,49 @@ class SegmentSyncTest {
         assertEquals(listOf("a"), api.sent)
         assertEquals(1, report.synced)
         assertEquals(SyncState.SYNCED, store.rows.getValue("a").syncState)
+    }
+
+    @Test
+    fun aSegmentSentWithTimesAheadTakesTheTimeTheServerStored() = runBlocking {
+        val store = FakeStore(
+            listOf(
+                local("live", updatedAt = 9_000L).copy(createdAt = 8_000L),
+                local("deleted", updatedAt = 9_000L, deletedAt = 9_000L),
+            ),
+        )
+        val api = FakeApi(reply = { SegmentPutResult.Applied(storedUpdatedAt = 700L) })
+        SegmentUploader(store, api).uploadPending(user)
+
+        val live = store.rows.getValue("live")
+        assertEquals(700L, live.createdAt)
+        assertEquals(700L, live.updatedAt)
+        assertNull(live.deletedAt)
+        assertEquals(SyncState.SYNCED, live.syncState)
+        val deleted = store.rows.getValue("deleted")
+        assertEquals(500L, deleted.createdAt) // already earlier: kept
+        assertEquals(700L, deleted.deletedAt)
+    }
+
+    @Test
+    fun aSegmentReplyWithoutAStoredTimeKeepsWhatWasSent() = runBlocking {
+        val sent = local("a", updatedAt = 9_000L, deletedAt = 9_000L)
+        val store = FakeStore(listOf(sent))
+        SegmentUploader(store, FakeApi()).uploadPending(user)
+        assertEquals(sent.copy(syncState = SyncState.SYNCED), store.rows.getValue("a"))
+    }
+
+    @Test
+    fun aSegmentEditedDuringTheUploadIsNotGivenTheStoredTime() = runBlocking {
+        val store = FakeStore(listOf(local("a", updatedAt = 9_000L)))
+        val api = FakeApi(
+            reply = {
+                store.rows["a"] = store.rows.getValue("a").copy(name = "New name", updatedAt = 9_001L)
+                SegmentPutResult.Applied(storedUpdatedAt = 700L)
+            },
+        )
+        SegmentUploader(store, api).uploadPending(user)
+        assertEquals(9_001L, store.rows.getValue("a").updatedAt)
+        assertEquals(SyncState.PENDING, store.rows.getValue("a").syncState)
     }
 
     @Test
@@ -240,7 +288,8 @@ class SegmentSyncTest {
     @Test
     fun aRefusedSegmentIsMarkedFailedAndTheRestCarryOn() = runBlocking {
         val store = FakeStore(listOf(local("a", updatedAt = 1L), local("b", updatedAt = 2L)))
-        val api = FakeApi(reply = { id -> if (id == "a") SegmentPutResult.Rejected(422) else SegmentPutResult.Applied })
+        val api =
+            FakeApi(reply = { id -> if (id == "a") SegmentPutResult.Rejected(422) else SegmentPutResult.Applied() })
         val report = SegmentUploader(store, api).uploadPending(user)
         assertEquals(listOf("a"), report.rejected)
         assertEquals(SyncState.FAILED, store.rows.getValue("a").syncState)
@@ -459,7 +508,7 @@ class SegmentSyncTest {
     @Test(expected = IOException::class)
     fun networkTroubleIsThrownForARetry() = runBlocking<Unit> {
         val api = object : SegmentSyncApi {
-            override suspend fun putSegment(id: String, segment: SegmentUpload) = SegmentPutResult.Applied
+            override suspend fun putSegment(id: String, segment: SegmentUpload) = SegmentPutResult.Applied()
             override suspend fun listSegments(since: Long, page: String?): CloudSegmentPage =
                 throw IOException("offline")
         }
@@ -525,7 +574,9 @@ class SegmentSyncTest {
     fun uploadRepliesAreReadByCodeAndBody() {
         val copy = """{"applied":false,"current":{"kind":"segment","id":"a","name":"Hill","path":"_p~iF",""" +
             """"distanceMeters":1240,"sport":"ride","createdAt":1,"updatedAt":9,"syncedAt":10}}"""
-        assertEquals(SegmentPutResult.Applied, segmentPutResultOf(200, """{"applied":true}"""))
+        assertEquals(SegmentPutResult.Applied(7L), segmentPutResultOf(200, """{"applied":true,"updatedAt":7}"""))
+        assertEquals(SegmentPutResult.Applied(null), segmentPutResultOf(200, """{"applied":true}"""))
+        assertEquals(SegmentPutResult.Applied(null), segmentPutResultOf(200, "")) // saved, whatever the body
         assertTrue(segmentPutResultOf(409, copy) is SegmentPutResult.Newer)
         assertTrue(segmentPutResultOf(400, copy) is SegmentPutResult.LineChanged)
         // Without a stored copy, a 400 or 409 is a plain refusal.

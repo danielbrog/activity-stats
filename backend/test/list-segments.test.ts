@@ -57,6 +57,13 @@ describe('GET /segments', () => {
     ]);
   });
 
+  test('a segment dated after its save, by a phone whose clock was ahead, is listed with the time of the save', async () => {
+    db.on(QueryCommand).resolves({
+      Items: [{ userId: USER, sk: `SEG#${SEGMENT_ID}`, updatedAt: 900, syncedAt: 200 }],
+    });
+    expect(body(await list()).items).toEqual([{ kind: 'segment', id: SEGMENT_ID, updatedAt: 200, syncedAt: 200 }]);
+  });
+
   test('pages with a cursor that continues where the last page stopped', async () => {
     const lastKey = { userId: USER, sk: `SEG#${SEGMENT_ID}`, syncedAt: 10 };
     db.on(QueryCommand).resolves({ Items: [], LastEvaluatedKey: lastKey });
