@@ -25,7 +25,15 @@ OTHER_KEY = "made-up-other-key"
 # In parts, so the hooks don't stop this file for holding an email address.
 EMAIL = "rider" + "@" + "made-up.net"
 LOOKALIKE = "rider" + "@" + "myexample.com"  # Ends like an allowed domain, but isn't one.
-PRIVATE = (MAP_KEY, PASSWORD, ACCOUNT, OTHER_KEY, EMAIL, LOOKALIKE)
+NESTED = "made-up-nested-value"
+ACCOUNT_ID = "0000" + "11112222"
+# Joined here for the same reason, and so that GitHub's own secret scan doesn't react.
+PRIVATE_KEY = "-----BEGIN RSA " + "PRIVATE KEY-----"
+TOKENS = ["gh" + "p_" + "a1B2" * 9, "gh" + "s_" + "12_" + "a1B2." * 20 + "x-y", "github" + "_pat_" + "a1B2_" * 16]
+AWS_SECRET = "a1B/" * 10
+PRIVATE = (MAP_KEY, PASSWORD, ACCOUNT, OTHER_KEY, EMAIL, LOOKALIKE, NESTED, ACCOUNT_ID, PRIVATE_KEY,
+           *TOKENS, AWS_SECRET)
+UNREADABLE = "not scanned"
 
 
 class HookTest(unittest.TestCase):
@@ -267,12 +275,126 @@ class PushTest(HookTest):
         self.push("old")
 
 
+class EveryFileTest(HookTest):
+    """Each case is checked at commit, then again at push after a commit no hook looked at."""
+
+    def check(self, files, *expected):
+        for name, content in files.items():
+            (self.ticket / name).write_bytes(content.encode() if isinstance(content, str) else content)
+        outputs = [self.commit("Work", self.ticket, stopped_by="finding(s)")]
+        self.git("-c", "core.hooksPath=no-hooks", "commit", "-q", "-m", "Work", cwd=self.ticket)
+        outputs.append(self.push(stopped_by="finding(s)"))
+        for output in outputs:
+            for line in expected:
+                with self.subTest(line=line):
+                    self.assertIn(line, output)
+        return outputs
+
+    def test_files_git_or_the_scan_could_skip(self):
+        key = "value of local.properties MAPS_API_KEY"
+        outputs = self.check(
+            {
+                "utf16.txt": f"key: {MAP_KEY}\r\n".encode("utf-16"),
+                "binary.db": b"\0\1" + MAP_KEY.encode(),
+                "clean.db": b"\0\1\n\0\n\0",
+                "latin.txt": b"caf\xe9",
+                "marked.md": MAP_KEY,
+                ".gitattributes": "*.md -diff\n",
+                "caf\u00e9.txt": MAP_KEY,
+                "two words.txt": MAP_KEY,
+                "plus.txt": f"++ b/other.txt\n{MAP_KEY}\n++ {MAP_KEY}\n",
+                "image.png": b"\x89PNG\0\n" + MAP_KEY.encode(),
+            },
+            f"utf16.txt:1  {key}", f"utf16.txt:1  {UNREADABLE}",
+            f"binary.db:1  {key}", f"binary.db:1  {UNREADABLE}",
+            f"clean.db:1  {UNREADABLE}", f"latin.txt:1  {UNREADABLE}",
+            f"marked.md:1  {key}", f"caf\u00e9.txt:1  {key}", f"two words.txt:1  {key}",
+            f"plus.txt:2  {key}", f"plus.txt:3  {key}", f"image.png:2  {key}",
+        )
+        for output in outputs:
+            self.assertNotIn("clean.db:2", output)
+            self.assertNotIn(f"image.png:1  {UNREADABLE}", output)
+
+    def test_keys_and_tokens(self):
+        lines = [PRIVATE_KEY, *TOKENS, f"AWS_SECRET_ACCESS_KEY={AWS_SECRET}", f'"{AWS_SECRET}"']
+        self.check({"notes.txt": "\n".join(lines)}, "notes.txt:1  private key",
+                   *(f"notes.txt:{number}  GitHub token" for number in (2, 3, 4)),
+                   "notes.txt:5  AWS secret key?", "notes.txt:6  AWS secret key?")
+
+    def test_nested_context_values(self):
+        self.write("backend/cdk.context.json", json.dumps({
+            "stages": {"prod": [{"name": NESTED}], "number": 7654321},
+            f"lookup:account={ACCOUNT_ID}": {"id": OTHER_KEY},
+            "zones": {"made-up-home.example": {"id": "made-up-zone-id"}},
+            "email": EMAIL,
+        }))
+        outputs = self.check({"notes.txt": f"{NESTED}\n7654321\n{OTHER_KEY}\n{EMAIL}\nmade-up-zone-id\n"},
+                   "notes.txt:1  value of cdk.context.json stages.prod.0.name",
+                   "notes.txt:2  value of cdk.context.json stages.number",
+                   "notes.txt:3  value of a private file (name ",
+                   "notes.txt:4  value of cdk.context.json email (name part)",
+                   "notes.txt:5  value of a private file (name ")
+        for output in outputs:
+            self.assertNotIn("made-up-home", output)
+
+    def test_renamed_file_is_scanned_in_full(self):
+        (self.ticket / "image.png").write_bytes("text".encode("utf-16"))
+        self.commit("An image may be unreadable", self.ticket)
+        self.git("mv", "image.png", "image.db", cwd=self.ticket)
+        self.check({}, f"image.db:1  {UNREADABLE}")
+
+    def test_every_address_on_a_line(self):
+        lines = [f"ok@example.com_{EMAIL}", f"{EMAIL}_ok@example.com", "x" * 100 + EMAIL]
+        self.check({"notes.txt": "\n".join(lines)}, *(f"notes.txt:{n}  email address" for n in (1, 2, 3)))
+
+    def test_image_and_wrapper_go_through(self):
+        (self.ticket / "gradle/wrapper").mkdir(parents=True)
+        names = ("image.png", "caf\u00e9 map.png", "gradle/wrapper/gradle-wrapper.jar")
+        for name in names:
+            (self.ticket / name).write_bytes(b"\0\xff\n a" + b"@b.cd \xfe")
+        self.assertIn("3 image or Gradle wrapper", self.commit("Images", self.ticket))
+        self.push()
+        (self.ticket / "utf16.txt").write_bytes("text".encode("utf-16"))
+        self.commit("Work", self.ticket, stopped_by=UNREADABLE)
+        # Removing or converting one must stay possible.
+        self.git("-c", "core.hooksPath=no-hooks", "commit", "-q", "-m", "Work", cwd=self.ticket)
+        (self.ticket / "utf16.txt").write_bytes(b"text")
+        self.commit("Convert it", self.ticket)
+
+
 class ScriptTest(HookTest):
     def scan(self, *args):
         result = subprocess.run([sys.executable, "-I", "scripts/scan_secrets.py", *args],
-                                cwd=self.main, env=self.env, capture_output=True, text=True)
+                                cwd=self.main, env=self.env, capture_output=True, text=True, encoding="utf-8")
         self.printed += result.stdout + result.stderr
         return result
+
+    def test_git_settings_hide_nothing(self):
+        # Two changes close together, then another file: interHunkContext would join the changes.
+        self.write("changed.txt", "1\n2\n3\n4\n5\n6\n")
+        self.commit("Before")
+        self.write("changed.txt", "1\nb\n3\n4\n5\nf\n")
+        self.write(".gitattributes", "*.txt diff=made-up\n")
+        self.write("notes.txt", f"one\ntwo\n{MAP_KEY}\n")
+        self.git("add", ".")
+        for setting in ("diff.noprefix=true", "diff.mnemonicPrefix=true", "diff.dstPrefix=new/",
+                        "diff.external=true", "diff.interHunkContext=3", "diff.made-up.textconv=true",
+                        "color.ui=always"):
+            with self.subTest(setting=setting):
+                name, value = setting.split("=")
+                self.git("config", name, value)
+                self.assertIn("notes.txt:3  value of", self.scan("HEAD").stdout)
+                self.git("config", "--unset", name)
+
+    def test_untracked_files(self):
+        (self.main / "utf16.txt").write_bytes(MAP_KEY.encode("utf-16"))
+        # Git lists a repo inside this one as a folder, which can't be opened as a file.
+        self.git("init", "-q", "inner.png")
+        self.write("a.txt", "text", self.main / "inner.png")
+        result = self.scan("HEAD")
+        self.assertEqual(result.returncode, 1)
+        for line in ("utf16.txt:1  value of", f"utf16.txt:1  {UNREADABLE}", f"inner.png/:1  {UNREADABLE}"):
+            self.assertIn(line, result.stdout)
 
     def test_allow_missing_is_for_ci(self):
         for name in ("local.properties", "keystore.properties", "backend/cdk.context.json"):
