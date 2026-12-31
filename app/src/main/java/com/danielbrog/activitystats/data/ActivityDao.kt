@@ -169,10 +169,10 @@ abstract class ActivityDao {
     )
     abstract suspend fun idStartedInSameSecond(startedAtMillis: Long): String?
 
-    /** Activities that never got an end time and started before [startedBefore]. */
+    /** Activities that never got an end time and started before [startedBefore], newest first. */
     @Query(
         "SELECT * FROM activities WHERE endedAt IS NULL AND deletedAt IS NULL " +
-            "AND startedAt < :startedBefore",
+            "AND startedAt < :startedBefore ORDER BY startedAt DESC",
     )
     abstract suspend fun unfinishedStartedBefore(startedBefore: Long): List<ActivityEntity>
 

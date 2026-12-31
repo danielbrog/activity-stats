@@ -24,6 +24,20 @@ object RideFormat {
         return "$date · ${timeFormatter(use24Hour, locale).format(start)}"
     }
 
+    /** "at 10:42 AM", or "on Mon, Dec 28 at 10:42 AM" when that wasn't today: when a ride was cut off. */
+    fun cutOffAt(
+        cutOffAtMillis: Long,
+        nowMillis: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+        use24Hour: Boolean = false,
+    ): String {
+        val cutOff = Instant.ofEpochMilli(cutOffAtMillis).atZone(zone)
+        val time = timeFormatter(use24Hour, locale).format(cutOff)
+        if (cutOff.toLocalDate() == Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()) return "at $time"
+        return "on ${DateTimeFormatter.ofPattern("EEE, MMM d", locale).format(cutOff)} at $time"
+    }
+
     /** "Nov 6, 2026": the day a ride started, with the year, for records. */
     fun date(
         startedAtMillis: Long,

@@ -48,10 +48,10 @@ User data. Synced (summary to DynamoDB, points to S3 as a track file).
 | `userId` | TEXT | yes | | owning account (Cognito id); null if recorded signed out. Signing in claims rides with none. |
 | `type` | TEXT | no | `'ride'` | `ride` / `run` / `walk` |
 | `startedAt` | INTEGER | no | | |
-| `endedAt` | INTEGER | yes | | null while recording, or after a crash until recovery finishes it |
-| `distanceMeters` | REAL | no | `0` | kept fixes only, never across a manual pause |
+| `endedAt` | INTEGER | yes | | null while recording, or after the recording was cut off, until the rider continues it and finishes, or just finishes it (it then ends at its last fix that isn't `DroppedAccuracy`) |
+| `distanceMeters` | REAL | no | `0` | kept fixes only, never across a manual pause or the gap in a continued ride |
 | `movingTimeMs` | INTEGER | no | `0` | time moving: stops (auto-pause) and manual pauses left out |
-| `elapsedTimeMs` | INTEGER | no | `0` | start to finish, stops and pauses included |
+| `elapsedTimeMs` | INTEGER | no | `0` | start to finish, stops, pauses and the gap in a continued ride included |
 | `avgSpeedMps` | REAL | no | `0` | distance ÷ moving time |
 | `maxSpeedMps` | REAL | no | `0` | |
 | `elevationGainMeters` | REAL | yes | | total climbing; null until worked out |
@@ -81,7 +81,7 @@ User data. Synced as the ride's track file, not row by row.
 | `accuracyMeters` | REAL | yes | | |
 | `speedMps` | REAL | yes | | as reported by the phone |
 | `status` | TEXT | no | | the noise filter's decision: `Kept` · `DroppedAccuracy` · `DroppedStationary` |
-| `stretch` | INTEGER | no | `0` | which part between manual pauses; goes up by one on each Resume |
+| `stretch` | INTEGER | no | `0` | which part between pauses; goes up by one on each Resume, and on Continue after a cut-off |
 
 Primary key: `activityId` + `seq`.
 

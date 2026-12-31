@@ -32,10 +32,16 @@ import com.danielbrog.activitystats.ui.theme.ActivityStatsTheme
  *
  * The name starts as [defaultTitle], all selected, so typing replaces it. [onSave] gets the
  * cleaned name, or null when it was left blank, which keeps the default. [onKeepRiding] (also
- * Back, or tapping outside) closes it without saving.
+ * Back, or tapping outside) closes it without saving; its button says [dismissLabel]. Also used to
+ * finish a ride that was cut off, where nothing is being recorded.
  */
 @Composable
-fun FinishRideDialog(defaultTitle: String, onSave: (title: String?) -> Unit, onKeepRiding: () -> Unit) {
+fun FinishRideDialog(
+    defaultTitle: String,
+    onSave: (title: String?) -> Unit,
+    onKeepRiding: () -> Unit,
+    dismissLabel: String = "Keep riding",
+) {
     // All selected, so typing replaces the default. Kept through a rotation.
     var name by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(defaultTitle, selection = TextRange(0, defaultTitle.length)))
@@ -74,7 +80,7 @@ fun FinishRideDialog(defaultTitle: String, onSave: (title: String?) -> Unit, onK
             )
         },
         confirmButton = { TextButton(onClick = save) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onKeepRiding) { Text("Keep riding") } },
+        dismissButton = { TextButton(onClick = onKeepRiding) { Text(dismissLabel) } },
     )
 }
 

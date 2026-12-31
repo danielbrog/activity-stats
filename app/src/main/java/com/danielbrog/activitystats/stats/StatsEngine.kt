@@ -29,7 +29,7 @@ data class ActivityStats(
 
 /**
  * Stats for a saved recording, rebuilt from its points with the same engine used live.
- * Used to finish activities cut off by a crash. "Now" is the last point's time.
+ * Used for imported rides, and to finish one that was cut off. "Now" is the last point's time.
  */
 fun summarize(startedAtMillis: Long, points: List<GpsData>): ActivityStats {
     val engine = StatsEngine(startedAtMillis)

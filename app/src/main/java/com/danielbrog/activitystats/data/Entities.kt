@@ -14,7 +14,7 @@ object ActivityType {
 
 /**
  * One row per recorded activity, shaped for cloud sync from day one (build guide data model).
- * A row with no [endedAt] is still recording, or was cut off by a crash and needs recovery.
+ * A row with no [endedAt] is still recording, or was cut off and waits for Continue or Finish.
  */
 @Entity(tableName = "activities", indices = [Index("endedAt"), Index("startedAt")])
 data class ActivityEntity(
@@ -90,7 +90,7 @@ data class TrackPointEntity(
     val speedMps: Float?,
     /** A [com.danielbrog.activitystats.location.FixStatus] name. */
     val status: String,
-    /** The stretch between manual pauses; see [com.danielbrog.activitystats.location.GpsData.stretch]. */
+    /** The stretch between pauses; see [com.danielbrog.activitystats.location.GpsData.stretch]. */
     @ColumnInfo(defaultValue = "0")
     val stretch: Int = 0,
 )

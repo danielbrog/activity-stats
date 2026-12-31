@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.danielbrog.activitystats.location.FixStatus
 import com.danielbrog.activitystats.location.GpsData
+import com.danielbrog.activitystats.location.restoreRecording
 import com.danielbrog.activitystats.stats.ActivityStats
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -252,28 +253,77 @@ class ActivityRepositoryTest {
         assertEquals(1, repo.failedCount("me").first())
     }
 
-    @Test
-    fun unfinishedRidesAreRecoveredFromTheirPoints() = runBlocking {
-        repo.startActivity("cut-off", start)
+    /** 31 fixes 3 m and 1 s apart, then an inaccurate one far away. */
+    private suspend fun recordCutOffRide(id: String) {
+        repo.startActivity(id, start)
         repo.savePoints(
-            "cut-off",
-            (0..30).map { fix(it, it * 3.0) } + fix(31, 500.0, FixStatus.DroppedAccuracy),
-            ActivityStats(),
-            start + 31_000,
+            id,
+            (1..31).map { fix(it, it * 3.0) } + fix(32, 500.0, FixStatus.DroppedAccuracy),
+            ActivityStats(distanceMeters = 90.0),
+            start + 32_000,
         )
+    }
+
+    @Test
+    fun aCutOffRideWaitsUnfinished() = runBlocking {
+        recordCutOffRide("cut-off")
         // A ride started after the app opened must be left alone.
         repo.startActivity("in-progress", start + 100_000)
 
-        val recovered = repo.recoverUnfinished(startedBefore = start + 50_000)
+        val found = repo.findCutOffRide(startedBefore = start + 50_000)!!
 
-        assertEquals(1, recovered)
-        val fixed = repo.getActivity("cut-off")!!
-        // Ends at the last saved point, dropped ones included.
-        assertEquals(start + 31_000, fixed.endedAt)
-        // 30 legs of 3 m between kept fixes; the dropped 500 m fix adds nothing.
-        assertEquals(90.0, fixed.distanceMeters, 1.0)
-        assertEquals(30_000L, fixed.movingTimeMs)
+        assertEquals("cut-off", found.id)
+        assertEquals(start + 31_000, found.cutOffAtMillis)
+        assertEquals(90.0, found.distanceMeters, 0.0)
+        assertNull(repo.getActivity("cut-off")!!.endedAt)
         assertNull(repo.getActivity("in-progress")!!.endedAt)
-        assertTrue(repo.savedCount.first() == 1)
+        assertEquals(0, repo.savedCount.first())
+        repo.claimUnowned("me")
+        assertTrue(repo.pendingUploads("me").isEmpty())
+    }
+
+    @Test
+    fun onlyTheNewestCutOffRideWaits() = runBlocking {
+        recordCutOffRide("older")
+        repo.startActivity("newer", start + 40_000)
+
+        // With no fixes, it was cut off at its start.
+        val found = repo.findCutOffRide(startedBefore = start + 50_000)!!
+        assertEquals("newer", found.id)
+        assertEquals(start + 40_000, found.cutOffAtMillis)
+        assertEquals(start + 31_000, repo.getActivity("older")!!.endedAt)
+    }
+
+    @Test
+    fun finishingACutOffRideEndsItAtTheCutOff() = runBlocking {
+        recordCutOffRide("cut-off")
+        repo.finishCutOffRide("cut-off", "Lakeshore loop")
+
+        val saved = repo.getActivity("cut-off")!!
+        assertEquals("Lakeshore loop", saved.title)
+        assertEquals(start + 31_000, saved.endedAt)
+        assertEquals(31_000L, saved.elapsedTimeMs)
+        // 30 legs of 3 m between kept fixes; the inaccurate fix adds nothing.
+        assertEquals(90.0, saved.distanceMeters, 1.0)
+        assertEquals(30_000L, saved.movingTimeMs)
+
+        // Already finished: a second Finish changes nothing.
+        repo.finishCutOffRide("cut-off", "Other name")
+        assertEquals("Lakeshore loop", repo.getActivity("cut-off")!!.title)
+        assertNull(repo.unfinishedRide("cut-off"))
+    }
+
+    @Test
+    fun aContinuedRideKeepsItsEarlierPoints() = runBlocking {
+        recordCutOffRide("cut-off")
+        val (ride, points) = repo.unfinishedRide("cut-off")!!
+        val restored = restoreRecording(ride.startedAt, points, nowMillis = start + 600_000, maxFixes = 1_000)
+
+        val next = fix(restored.lastSeq + 1, 900.0).copy(stretch = restored.nextStretch)
+        repo.savePoints("cut-off", listOf(next), ActivityStats(), start + 601_000)
+
+        val saved = repo.pointsFor("cut-off")
+        assertEquals((1..33).toList(), saved.map { it.seq })
+        assertEquals(listOf(0, 1), saved.map { it.stretch }.distinct())
     }
 }
