@@ -325,19 +325,34 @@ class EveryFileTest(HookTest):
         self.write("backend/cdk.context.json", json.dumps({
             "stages": {"prod": [{"name": NESTED}], "number": 7654321},
             f"lookup:account={ACCOUNT_ID}": {"id": OTHER_KEY},
+            "zones": {"made-up-home.example": {"id": "made-up-zone-id"}},
             "email": EMAIL,
         }))
-        self.check({"notes.txt": f"{NESTED}\n7654321\n{OTHER_KEY}\n{EMAIL}\n"},
+        outputs = self.check({"notes.txt": f"{NESTED}\n7654321\n{OTHER_KEY}\n{EMAIL}\nmade-up-zone-id\n"},
                    "notes.txt:1  value of cdk.context.json stages.prod.0.name",
                    "notes.txt:2  value of cdk.context.json stages.number",
                    "notes.txt:3  value of a private file (name ",
-                   "notes.txt:4  value of cdk.context.json email (name part)")
+                   "notes.txt:4  value of cdk.context.json email (name part)",
+                   "notes.txt:5  value of a private file (name ")
+        for output in outputs:
+            self.assertNotIn("made-up-home", output)
+
+    def test_renamed_file_is_scanned_in_full(self):
+        (self.ticket / "image.png").write_bytes("text".encode("utf-16"))
+        self.commit("An image may be unreadable", self.ticket)
+        self.git("mv", "image.png", "image.db", cwd=self.ticket)
+        self.check({}, f"image.db:1  {UNREADABLE}")
+
+    def test_every_address_on_a_line(self):
+        lines = [f"ok@example.com_{EMAIL}", f"{EMAIL}_ok@example.com", "x" * 100 + EMAIL]
+        self.check({"notes.txt": "\n".join(lines)}, *(f"notes.txt:{n}  email address" for n in (1, 2, 3)))
 
     def test_image_and_wrapper_go_through(self):
         (self.ticket / "gradle/wrapper").mkdir(parents=True)
-        for name in ("image.png", "gradle/wrapper/gradle-wrapper.jar"):
+        names = ("image.png", "caf\u00e9 map.png", "gradle/wrapper/gradle-wrapper.jar")
+        for name in names:
             (self.ticket / name).write_bytes(b"\0\xff\n a" + b"@b.cd \xfe")
-        self.assertIn("2 image or Gradle wrapper", self.commit("Images", self.ticket))
+        self.assertIn("3 image or Gradle wrapper", self.commit("Images", self.ticket))
         self.push()
         (self.ticket / "utf16.txt").write_bytes("text".encode("utf-16"))
         self.commit("Work", self.ticket, stopped_by=UNREADABLE)
@@ -355,15 +370,20 @@ class ScriptTest(HookTest):
         return result
 
     def test_git_settings_hide_nothing(self):
+        # Two changes close together, then another file: interHunkContext would join the changes.
+        self.write("changed.txt", "1\n2\n3\n4\n5\n6\n")
+        self.commit("Before")
+        self.write("changed.txt", "1\nb\n3\n4\n5\nf\n")
         self.write(".gitattributes", "*.txt diff=made-up\n")
-        self.write("notes.txt", MAP_KEY)
+        self.write("notes.txt", f"one\ntwo\n{MAP_KEY}\n")
         self.git("add", ".")
         for setting in ("diff.noprefix=true", "diff.mnemonicPrefix=true", "diff.dstPrefix=new/",
-                        "diff.external=true", "diff.made-up.textconv=true", "color.ui=always"):
+                        "diff.external=true", "diff.interHunkContext=3", "diff.made-up.textconv=true",
+                        "color.ui=always"):
             with self.subTest(setting=setting):
                 name, value = setting.split("=")
                 self.git("config", name, value)
-                self.assertIn("notes.txt:1  value of", self.scan("HEAD").stdout)
+                self.assertIn("notes.txt:3  value of", self.scan("HEAD").stdout)
                 self.git("config", "--unset", name)
 
     def test_untracked_files(self):

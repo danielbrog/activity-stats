@@ -15,8 +15,8 @@ safe to paste anywhere. The last line is `CLEAN` (exit 0), the number of finding
 `NOT SCANNED` and why (exit 2).
 
 A file that isn't UTF-8 text can't be searched properly, so it is a finding too: save it as
-UTF-8. Only images and the Gradle wrapper may be unreadable. They are still searched, but a
-value inside their compressed data can't be seen.
+UTF-8. Only PNG, JPEG and WebP images and the Gradle wrapper may be unreadable. They are still
+searched, but a value inside their compressed data can't be seen.
 
 Besides fixed patterns (API keys, tokens, private keys, emails, AWS ids), it searches for
 every value in the git-ignored `local.properties`, `keystore.properties` and
@@ -50,7 +50,8 @@ PATTERNS = {
     "private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY"),
     # Newer ghs_ tokens are much longer and have dots and dashes.
     "GitHub token": re.compile(r"\b(gh[pousr]_[\w.-]{36,}|github_pat_\w{36,})"),
-    "email address": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    # Without the limit, a very long line such as minified code takes seconds.
+    "email address": re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
     "Cognito domain": re.compile(r"[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com"),
     "API Gateway URL": re.compile(r"[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com"),
     "Cognito pool id": re.compile(r"\b[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]{6,}\b"),
@@ -67,8 +68,9 @@ NUMBER_OK_FILES = re.compile(r"^app/schemas/.*\.json$")  # Room's identityHash
 # The only files that may be unreadable.
 KNOWN_BINARY = re.compile(r"\.(png|jpe?g|webp)$|^gradle/wrapper/gradle-wrapper\.jar$", re.IGNORECASE)
 
-# The same diff whatever git's settings and .gitattributes say, with every file shown as text.
-DIFF = ("--unified=0", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
+# The same diff whatever git's settings and .gitattributes say, with every file shown as text and
+# a renamed one shown in full.
+DIFF = ("--unified=0", "--inter-hunk-context=0", "--no-renames", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
         "--src-prefix=a/", "--dst-prefix=b/")
 
 PRIVATE_FILES = ("local.properties", "keystore.properties", "backend/cdk.context.json")
@@ -126,10 +128,14 @@ def context_values(text: str) -> dict[str, str]:
     """Every value, however deeply nested. One inside `accounts` is named `accounts.prod`."""
     values: dict[str, str] = {}
 
+    def shown(key) -> str:
+        # A dot could mean a domain name. The slash makes with_safe_names hide the whole name.
+        return f"{key}/" if "." in str(key) else str(key)
+
     def add(name: str, value) -> None:
         if isinstance(value, (dict, list)):
             for key, inner in value.items() if isinstance(value, dict) else enumerate(value):
-                add(f"{name}.{key}", inner)
+                add(f"{name}.{shown(key)}", inner)
         elif len(str(value)) >= 6:
             values[name] = str(value)
             # An email's name part alone can still identify someone.
@@ -137,7 +143,7 @@ def context_values(text: str) -> dict[str, str]:
                 values[f"{name} (name part)"] = value.split("@")[0]
 
     for key, value in json.loads(text).items():
-        add(f"cdk.context.json {key}", value)
+        add(f"cdk.context.json {shown(key)}", value)
     return values
 
 
@@ -173,13 +179,14 @@ def local_values(allow_missing: bool = False) -> dict[str, str]:
 
 def file_name(shown: str) -> str:
     """The name from a diff's `+++ ` line. Git quotes unusual ones: "b/caf\\303\\251.txt"."""
+    # Git ends a name that has a space in it with a tab, after any closing quote.
+    shown = shown.rstrip("\t")
     if shown.startswith('"'):
         # Other escapes, such as \\t, just lose their backslash: the name is only for showing.
         raw = re.sub(rb"\\([0-7]{3}|.)", lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else m[1],
-                     shown.strip('"').encode("utf-8", errors="surrogateescape"))
+                     shown[1:-1].encode("utf-8", errors="surrogateescape"))
         shown = decode(raw)
-    # Git ends a name that has a space in it with a tab.
-    return shown.removeprefix("b/").rstrip("\t")
+    return shown.removeprefix("b/")
 
 
 def added_in(diff: str):
@@ -246,7 +253,8 @@ def scan_lines(lines, secrets: dict[str, str]) -> tuple[int, set[tuple[str, int,
         kinds = kinds_in(text, path, secrets)
         if UNREADABLE in kinds:
             # Once per file is enough: a binary one can have thousands of lines.
-            kinds -= {UNREADABLE} if path in unreadable else set()
+            if path in unreadable:
+                kinds.discard(UNREADABLE)
             unreadable.add(path)
         elif PATTERNS[UNREADABLE].search(text):
             known.add(path)

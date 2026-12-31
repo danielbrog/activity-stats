@@ -114,9 +114,10 @@ jobs:
       - name: Tests
         run: npm test
 
-  # Always runs. CI has none of the git-ignored files, so this only catches the fixed
-  # patterns (keys, tokens, emails, account ids) and files that aren't UTF-8 text; the local scan also knows the real values. That is
-  # what --allow-missing is for: anywhere else, a missing file fails the scan.
+  # Always runs. CI has none of the git-ignored files, so this only catches the fixed patterns
+  # (keys, tokens, emails, account ids) and files that aren't UTF-8 text; the local scan also
+  # knows the real values. That is what --allow-missing is for: anywhere else, a missing file
+  # fails the scan.
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
