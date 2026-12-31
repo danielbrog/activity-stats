@@ -81,6 +81,9 @@ import com.danielbrog.activitystats.stats.liveSpeedMps
 import com.danielbrog.activitystats.ui.theme.ActivityStatsTheme
 import kotlinx.coroutines.delay
 
+/** On opening the app, Start waits this long at most for a good GPS fix. */
+private const val START_GPS_WAIT_MS = 2_000L
+
 private enum class PermissionProblem { None, OnlyApproximate, Denied, DeniedPermanently }
 
 /** The main screen: large live numbers, and Start, Pause and Finish. Units and auto-pause are set in Settings. */
@@ -95,6 +98,8 @@ fun LiveScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val saved by viewModel.savedSummary.collectAsStateWithLifecycle()
+    // Read before the ride itself, so it is never true with the ride found still missing.
+    val cutOffChecked by viewModel.cutOffChecked.collectAsStateWithLifecycle()
     val cutOffRide by viewModel.cutOffRide.collectAsStateWithLifecycle()
     var problem by remember { mutableStateOf(PermissionProblem.None) }
     // Ask for notification permission once per screen visit, not on every Start.
@@ -183,6 +188,15 @@ fun LiveScreen(
         }
     }
 
+    // Once per opening of the app, Start waits a moment for the GPS, so a ride starts on a good
+    // fix. Not without location permission: Start is what asks for it.
+    val gpsReady = gps?.status is GpsStatus.Ready
+    LaunchedEffect(hasLocation, gpsReady) {
+        if (!hasLocation || viewModel.gpsWaitOver) return@LaunchedEffect
+        if (!gpsReady) delay(START_GPS_WAIT_MS)
+        viewModel.gpsWaitOver = true
+    }
+
     // Finish pauses the ride and asks for its name before saving. Remembered through a rotation,
     // along with whether the rider had already paused, so Keep riding puts things back as they were.
     var finishing by rememberSaveable { mutableStateOf(false) }
@@ -225,6 +239,7 @@ fun LiveScreen(
         saved = saved,
         cutOffRide = cutOffRide,
         canContinue = canContinue,
+        startEnabled = cutOffChecked && (!hasLocation || viewModel.gpsWaitOver),
         problem = problem,
         notificationsOff = state.isTracking && !context.canPostNotifications(),
         hasLocationPermission = hasLocation,
@@ -276,6 +291,8 @@ private fun LiveContent(
     /** A ride that was cut off, asked about in place of Start, or null. */
     cutOffRide: CutOffRide?,
     canContinue: Boolean,
+    /** Whether Start can be pressed yet; the [cutOffRide]'s buttons don't wait. */
+    startEnabled: Boolean,
     problem: PermissionProblem,
     notificationsOff: Boolean,
     hasLocationPermission: Boolean,
@@ -344,7 +361,12 @@ private fun LiveContent(
             GpsStatusLine(gps.status, unit)
         }
 
-        PermissionMessage(problem, if (cutOffRide != null && canContinue) "Continue" else "Start", onOpenSettings)
+        val recordButton = when {
+            cutOffRide == null -> "Start"
+            canContinue -> "Continue"
+            else -> null
+        }
+        PermissionMessage(problem, recordButton, onOpenSettings)
         if (state.isTracking && state.locationServicesOff) {
             Notice("Location is turned off on this phone. Turn it on in quick settings to get fixes.")
         }
@@ -456,6 +478,7 @@ private fun LiveContent(
         } else {
             Button(
                 onClick = onStart,
+                enabled = startEnabled,
                 modifier = Modifier.fillMaxWidth().height(64.dp),
             ) { Text("Start", style = MaterialTheme.typography.titleLarge) }
         }
@@ -513,15 +536,20 @@ private fun BigStat(label: String, text: String, style: TextStyle, modifier: Mod
 /** Fixed-width digits, so numbers don't shift sideways as they change. */
 private fun TextStyle.withTabularDigits() = copy(fontFeatureSettings = "tnum")
 
-/** Why recording can't start. [recordButton] is the button that asks for permission again. */
+/**
+ * Why recording can't start. [recordButton] is the button that asks for permission again, or null
+ * when there is none: a ride cut off too long ago can only be finished.
+ */
 @Composable
-private fun PermissionMessage(problem: PermissionProblem, recordButton: String, onOpenSettings: () -> Unit) {
+private fun PermissionMessage(problem: PermissionProblem, recordButton: String?, onOpenSettings: () -> Unit) {
     val text = when (problem) {
         PermissionProblem.None -> return
         PermissionProblem.OnlyApproximate ->
             "Only approximate location was allowed. Tracking needs precise location to measure distance and speed."
-        PermissionProblem.Denied ->
+        PermissionProblem.Denied -> {
+            if (recordButton == null) return
             "Location permission is needed to record. Press $recordButton to be asked again."
+        }
         PermissionProblem.DeniedPermanently ->
             "Location permission is turned off for this app. Allow precise location in the app's settings."
     }
@@ -594,6 +622,7 @@ private fun LivePreview() {
             saved = SavedSummary(title = "Morning ride", count = 3),
             cutOffRide = null,
             canContinue = false,
+            startEnabled = true,
             problem = PermissionProblem.None,
             notificationsOff = false,
             hasLocationPermission = true,

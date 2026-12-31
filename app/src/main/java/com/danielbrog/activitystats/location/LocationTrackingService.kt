@@ -260,7 +260,7 @@ class LocationTrackingService : Service() {
                 }
                 // Null means it was finished or deleted meanwhile: nothing left to ask about.
                 if (restored == null) giveUpContinuing() else carryOn(rideId, restored)
-                app.cutOffRide.value = null
+                app.clearCutOffRide()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

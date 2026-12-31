@@ -20,7 +20,7 @@ class RecordingWriter(private val repository: ActivityRepository, scope: Corouti
                 try {
                     repository.write()
                 } catch (e: Exception) {
-                    // Keep recording even if one write fails; recovery fills gaps later.
+                    // Keep recording even if one write fails.
                     Log.e("RecordingWriter", "Database write failed", e)
                 }
             }

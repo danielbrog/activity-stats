@@ -3,6 +3,9 @@ package com.danielbrog.activitystats.location
 import android.Manifest
 import android.app.Application
 import androidx.annotation.RequiresPermission
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.danielbrog.activitystats.ActivityStatsApp
@@ -10,7 +13,6 @@ import com.danielbrog.activitystats.settings.DisplaySettings
 import com.danielbrog.activitystats.settings.DisplaySettingsRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
@@ -36,7 +38,10 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     private val activities = app.activityRepository
 
     /** A ride that was cut off, waiting for [continueRide] or [finishCutOffRide], or null. */
-    val cutOffRide: StateFlow<CutOffRide?> = app.cutOffRide.asStateFlow()
+    val cutOffRide: StateFlow<CutOffRide?> = app.cutOffRide
+
+    /** False until the app has looked for a [cutOffRide]; [start] does nothing before then. */
+    val cutOffChecked: StateFlow<Boolean> = app.cutOffChecked
 
     /** The latest saved activity and how many are saved, or null before the first one. */
     val savedSummary: StateFlow<SavedSummary?> =
@@ -50,9 +55,17 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
      */
     var askedForLocationOnOpen = false
 
+    /**
+     * Whether Start's short wait for the GPS on opening the app is over. Kept here for the same
+     * reason: coming back to the Record tab doesn't wait again.
+     */
+    var gpsWaitOver by mutableStateOf(false)
+
     @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
     fun start() {
         if (state.value.isTracking || state.value.isContinuing) return
+        // A ride that was cut off is asked about first.
+        if (!cutOffChecked.value || cutOffRide.value != null) return
         LocationTrackingService.start(getApplication())
     }
 
@@ -71,7 +84,7 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     fun finishCutOffRide(title: String?) {
         if (state.value.isTracking || state.value.isContinuing) return
         val ride = cutOffRide.value ?: return
-        app.cutOffRide.value = null
+        app.clearCutOffRide()
         app.recordingWriter.enqueue { finishCutOffRide(ride.id, title) }
     }
 

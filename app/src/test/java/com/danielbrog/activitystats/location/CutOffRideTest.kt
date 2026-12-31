@@ -75,6 +75,21 @@ class CutOffRideTest {
     }
 
     @Test
+    fun standingStillAfterContinueAddsOnlyElapsedTime() {
+        val restored = restore(firstKm, atSecond = 700)
+        // The new stretch's first good fix is always kept; the rest are dropped as standing still.
+        (0..60).forEach {
+            val status = if (it == 0) FixStatus.Kept else FixStatus.DroppedStationary
+            val seq = restored.lastSeq + 1 + it
+            restored.stats.add(fix(seq, 700 + it, 6_000.0, speed = 0f, restored.nextStretch, status))
+        }
+        val stats = restored.stats.snapshot(start + 760_000L)
+        assertEquals(restored.state.stats.distanceMeters, stats.distanceMeters, 0.0)
+        assertEquals(100_000L, stats.movingMs)
+        assertEquals(760_000L, stats.elapsedMs)
+    }
+
+    @Test
     fun theTimeWithoutAutoPauseLeavesOutPausesAndTheGap() {
         // Ridden 0-100 s, paused to 160 s, ridden to 200 s, cut off, continued at 1,000 s.
         val points = firstKm + (160..200).map { fix(it, it, it * 10.0, stretch = 1) }

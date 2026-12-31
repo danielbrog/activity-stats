@@ -99,7 +99,7 @@ Unfinished multipart uploads are cleaned up after a day.
 | `seq`, `t`, `lat`, `lon` | order, time (epoch ms), position |
 | `alt`, `acc`, `spd` | altitude, accuracy, speed; left out when unknown |
 | `status` | the noise filter's decision; every fix is kept, dropped ones included |
-| `stretch` | the part between manual pauses |
+| `stretch` | the part between pauses; a new one starts on Resume, and on Continue after a cut-off |
 
 Names are short because a long ride has tens of thousands of fixes. `lat` and `lon` are fixed:
 old app versions read these files, so they are never renamed, though the phone's own names are

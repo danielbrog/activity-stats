@@ -54,12 +54,7 @@ class RestoredRecording(
  * Earlier pauses are measured between the fixes around them, which is close enough for the Time
  * on screen. The live fix list holds the newest [maxFixes].
  */
-fun restoreRecording(
-    startedAtMillis: Long,
-    points: List<GpsData>,
-    nowMillis: Long,
-    maxFixes: Int,
-): RestoredRecording {
+fun restoreRecording(startedAtMillis: Long, points: List<GpsData>, nowMillis: Long, maxFixes: Int): RestoredRecording {
     val ordered = points.sortedBy { it.seq }
     val engine = StatsEngine(startedAtMillis)
     ordered.forEach(engine::add)

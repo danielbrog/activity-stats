@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /** Creates the database and repository once for the whole app. */
@@ -52,7 +53,17 @@ class ActivityStatsApp : Application() {
      * and cleared when the ride is continued or finished. Not a database Flow: that would also
      * show a ride recorded by this process, in the moment between Finish and its last write.
      */
-    val cutOffRide = MutableStateFlow<CutOffRide?>(null)
+    val cutOffRide: StateFlow<CutOffRide?> get() = _cutOffRide
+    private val _cutOffRide = MutableStateFlow<CutOffRide?>(null)
+
+    /** The ride was continued or finished: stop asking about it. */
+    fun clearCutOffRide() {
+        _cutOffRide.value = null
+    }
+
+    /** True once [cutOffRide] has been looked up, found or not: until then Start must wait. */
+    val cutOffChecked: StateFlow<Boolean> get() = _cutOffChecked
+    private val _cutOffChecked = MutableStateFlow(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -63,9 +74,12 @@ class ActivityStatsApp : Application() {
         val processStartedAt = System.currentTimeMillis()
         appScope.launch {
             try {
-                cutOffRide.value = activityRepository.findCutOffRide(startedBefore = processStartedAt)
+                _cutOffRide.value = activityRepository.findCutOffRide(startedBefore = processStartedAt)
             } catch (e: Exception) {
                 Log.e("ActivityStatsApp", "Looking for a cut-off ride failed", e)
+            } finally {
+                // Even if it failed: that must never stop someone recording.
+                _cutOffChecked.value = true
             }
             // Rides saved before climbing and best efforts existed (or whose first try failed)
             // get them now.
