@@ -1,9 +1,13 @@
 package com.danielbrog.activitystats.data
 
+import android.util.Log
 import androidx.room.withTransaction
 import com.danielbrog.activitystats.export.GpxTrack
+import com.danielbrog.activitystats.location.CutOffRide
 import com.danielbrog.activitystats.location.GpsData
 import com.danielbrog.activitystats.location.RouteBounds
+import com.danielbrog.activitystats.location.cutOffTime
+import com.danielbrog.activitystats.location.trustedFixes
 import com.danielbrog.activitystats.stats.ActivityStats
 import com.danielbrog.activitystats.stats.BestEfforts
 import com.danielbrog.activitystats.stats.ElevationGain
@@ -12,6 +16,7 @@ import com.danielbrog.activitystats.sync.CloudCopy
 import com.danielbrog.activitystats.sync.DownloadStore
 import com.danielbrog.activitystats.sync.SyncStore
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 
 /** What happened to an imported track; both carry the id of the ride to open. */
@@ -198,19 +203,46 @@ class ActivityRepository(
     }
 
     /**
-     * Finishes activities left open by a crash, force-stop or dead battery, using their
-     * saved points. Only touches activities started before [startedBefore], so a ride that
-     * began after the app opened is never closed by mistake. Returns how many were recovered.
+     * The ride a crash, force-stop or dead battery cut off, for the rider to continue or finish,
+     * or null. It stays unfinished until then, so it isn't listed, synced or matched. Only looks
+     * at rides started before [startedBefore], so one begun after the app opened is never taken
+     * for one. There is normally one at most; any older ones are finished here.
      */
-    suspend fun recoverUnfinished(startedBefore: Long): Int {
+    suspend fun findCutOffRide(startedBefore: Long): CutOffRide? {
         val open = activities.unfinishedStartedBefore(startedBefore)
-        for (activity in open) {
-            val saved = pointsFor(activity.id)
-            val stats = summarize(activity.startedAt, saved)
-            val endedAt = saved.maxOfOrNull { it.timeMillis } ?: activity.startedAt
-            finishActivity(activity.id, endedAt, stats)
+        for (older in open.drop(1)) {
+            try {
+                finishCutOffRide(older.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // It must not hide the newest one; it is tried again when the app next starts.
+                Log.e("ActivityRepository", "Couldn't finish an older cut-off ride", e)
+            }
         }
-        return open.size
+        val ride = open.firstOrNull() ?: return null
+        return CutOffRide(
+            id = ride.id,
+            title = ride.title,
+            cutOffAtMillis = cutOffTime(ride.startedAt, pointsFor(ride.id)),
+            distanceMeters = ride.distanceMeters,
+        )
+    }
+
+    /**
+     * Finishes a ride that was cut off, from its saved points, ending it at the cut-off. [title]
+     * is as for [finishActivity]. Does nothing if the ride is already finished or deleted.
+     */
+    suspend fun finishCutOffRide(id: String, title: String? = null) {
+        val (ride, saved) = unfinishedRide(id) ?: return
+        val stats = summarize(ride.startedAt, trustedFixes(saved))
+        finishActivity(id, cutOffTime(ride.startedAt, saved), stats, title)
+    }
+
+    /** An unfinished ride with its saved points, or null if it is finished, deleted or not here. */
+    suspend fun unfinishedRide(id: String): Pair<ActivityEntity, List<GpsData>>? {
+        val ride = activities.getActivity(id)?.takeIf { it.endedAt == null && it.deletedAt == null } ?: return null
+        return ride to pointsFor(id)
     }
 
     /**

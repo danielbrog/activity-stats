@@ -20,6 +20,20 @@ class RideFormatTest {
     }
 
     @Test
+    fun cutOffTodayShowsOnlyTheTime() {
+        assertEquals("at 10:42 AM", RideFormat.cutOffAt(at(6, 10, 42), at(6, 23, 59), zone, locale))
+    }
+
+    @Test
+    fun cutOffOnAnotherDayShowsTheDate() {
+        assertEquals("on Fri, Nov 6 at 11:50 PM", RideFormat.cutOffAt(at(6, 23, 50), at(7, 0, 5), zone, locale))
+        assertEquals(
+            "on Fri, Nov 6 at 19:05",
+            RideFormat.cutOffAt(at(6, 19, 5), at(9, 8, 0), zone, locale, use24Hour = true),
+        )
+    }
+
+    @Test
     fun dateWithYear() {
         assertEquals("Nov 6, 2026", RideFormat.date(at(6, 7, 42), zone, locale))
     }

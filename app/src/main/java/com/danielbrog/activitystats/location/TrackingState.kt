@@ -25,7 +25,7 @@ data class GpsData(
     val altitudeMeters: Double? = null,
     /**
      * Which stretch between pauses this fix belongs to: 0 until the first manual pause, then
-     * one more after each Resume. Distance and time are never counted between two fixes with
+     * one more after each Resume, or Continue on a ride that was cut off. Distance and time are never counted between two fixes with
      * different numbers, since whatever happened in between wasn't ridden.
      */
     val stretch: Int = 0,
@@ -40,6 +40,8 @@ fun legMeters(a: GpsData, b: GpsData): Double =
 
 data class TrackingUiState(
     val isTracking: Boolean = false,
+    /** True from Continue on a ride that was cut off until it is loaded and recording again. */
+    val isContinuing: Boolean = false,
     /** Newest first, capped to the most recent fixes. */
     val fixes: List<GpsData> = emptyList(),
     /**

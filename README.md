@@ -99,7 +99,7 @@ There's more about the backend in [`backend/README.md`](backend/README.md).
 
 The upload, download and merge logic is plain Kotlin, tested against a fake server ([`Uploader`](app/src/main/java/com/danielbrog/activitystats/sync/Uploader.kt), [`Downloader`](app/src/main/java/com/danielbrog/activitystats/sync/Downloader.kt), [`Merge`](app/src/main/java/com/danielbrog/activitystats/sync/Merge.kt)).
 
-**Not losing a ride if the app dies.** GPS points are saved every 10 points or 10 seconds while riding. If the app is killed or the battery runs out, the next time it opens it finishes the ride from the points that were saved.
+**Not losing a ride if the app dies.** GPS points are saved every 10 points or 10 seconds while riding. If the app is killed or the battery runs out, the next time it opens it asks whether to continue the ride or finish it. Continue carries on in the same ride, and the gap is treated like a manual pause: its distance and time aren't counted as riding. It is offered for 12 hours after the cut-off. Finish saves the ride as it was at the last good GPS fix. Until then the ride isn't listed, uploaded or matched against segments.
 
 **Matching segments.** A segment is a line, and a ride counts as covering it only if it really rode that line. [`SegmentMatcher`](app/src/main/java/com/danielbrog/activitystats/segments/SegmentMatcher.kt) looks for the ride passing within 25 m of the start and then the end, and between them:
 - passing the points a quarter, half and three quarters of the way along, in order, so a loop ridden the other way round doesn't count;

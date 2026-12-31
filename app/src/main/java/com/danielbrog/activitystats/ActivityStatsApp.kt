@@ -9,9 +9,11 @@ import com.danielbrog.activitystats.data.ActivityRepository
 import com.danielbrog.activitystats.data.AppDatabase
 import com.danielbrog.activitystats.data.RecordingWriter
 import com.danielbrog.activitystats.data.SegmentRepository
+import com.danielbrog.activitystats.location.CutOffRide
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /** Creates the database and repository once for the whole app. */
@@ -45,19 +47,25 @@ class ActivityStatsApp : Application() {
         AuthRepository(this, AuthConfig.current, AuthStateStore(this), { activityRepository }, appScope)
     }
 
+    /**
+     * The ride the Record screen asks about, or null. Looked up once, when the process starts,
+     * and cleared when the ride is continued or finished. Not a database Flow: that would also
+     * show a ride recorded by this process, in the moment between Finish and its last write.
+     */
+    val cutOffRide = MutableStateFlow<CutOffRide?>(null)
+
     override fun onCreate() {
         super.onCreate()
         // Start reading the saved sign-in now, so rides recorded from here on get their owner.
         authRepository
         // A fresh process means no recording is running yet, so any open activity from
-        // before now was cut off by a crash, force-stop or dead battery. Finish it.
+        // before now was cut off by a crash, force-stop or dead battery. Ask about it.
         val processStartedAt = System.currentTimeMillis()
         appScope.launch {
             try {
-                val recovered = activityRepository.recoverUnfinished(startedBefore = processStartedAt)
-                if (recovered > 0) Log.i("ActivityStatsApp", "Recovered $recovered unfinished activities")
+                cutOffRide.value = activityRepository.findCutOffRide(startedBefore = processStartedAt)
             } catch (e: Exception) {
-                Log.e("ActivityStatsApp", "Recovery failed", e)
+                Log.e("ActivityStatsApp", "Looking for a cut-off ride failed", e)
             }
             // Rides saved before climbing and best efforts existed (or whose first try failed)
             // get them now.

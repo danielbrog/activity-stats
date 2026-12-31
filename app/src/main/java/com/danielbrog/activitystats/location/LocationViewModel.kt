@@ -10,6 +10,7 @@ import com.danielbrog.activitystats.settings.DisplaySettings
 import com.danielbrog.activitystats.settings.DisplaySettingsRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
@@ -31,7 +32,11 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     val settings: StateFlow<DisplaySettings> = settingsRepository.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, DisplaySettings())
 
-    private val activities = (application as ActivityStatsApp).activityRepository
+    private val app = application as ActivityStatsApp
+    private val activities = app.activityRepository
+
+    /** A ride that was cut off, waiting for [continueRide] or [finishCutOffRide], or null. */
+    val cutOffRide: StateFlow<CutOffRide?> = app.cutOffRide.asStateFlow()
 
     /** The latest saved activity and how many are saved, or null before the first one. */
     val savedSummary: StateFlow<SavedSummary?> =
@@ -47,8 +52,27 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
     fun start() {
-        if (state.value.isTracking) return
+        if (state.value.isTracking || state.value.isContinuing) return
         LocationTrackingService.start(getApplication())
+    }
+
+    /** Carries on recording the ride that was cut off. */
+    @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+    fun continueRide() {
+        if (state.value.isTracking || state.value.isContinuing) return
+        val ride = cutOffRide.value ?: return
+        LocationTrackingService.continueRide(getApplication(), ride.id)
+    }
+
+    /**
+     * Saves the ride that was cut off as it was then, named [title] as for [finish]. Never while
+     * it is being continued: a finished ride can upload, and the rest of it would be left out.
+     */
+    fun finishCutOffRide(title: String?) {
+        if (state.value.isTracking || state.value.isContinuing) return
+        val ride = cutOffRide.value ?: return
+        app.cutOffRide.value = null
+        app.recordingWriter.enqueue { finishCutOffRide(ride.id, title) }
     }
 
     /**

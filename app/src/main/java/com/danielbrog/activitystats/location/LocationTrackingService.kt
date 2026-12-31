@@ -14,6 +14,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -37,9 +38,11 @@ import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Foreground service of type `location` that owns GPS updates while recording, so tracking
@@ -50,6 +53,9 @@ import kotlinx.coroutines.launch
  * Pause turns the GPS off but keeps the service and its notification, so Resume is instant.
  * Each Resume starts a new [GpsData.stretch], so nothing between the pause and the resume
  * counts towards distance or moving time.
+ *
+ * Continue picks up a ride that was cut off (the app crashed or was stopped): its saved points
+ * are loaded and it carries on in a new stretch, as after a Resume.
  */
 class LocationTrackingService : Service() {
 
@@ -68,6 +74,16 @@ class LocationTrackingService : Service() {
 
     /** True from Start or Resume until the first fix of that stretch arrives. */
     private var waitingForFix = true
+
+    /** Loads the ride being continued; recording starts when it is done. */
+    private var continueJob: Job? = null
+    private val isLoading get() = continueJob?.isActive == true
+
+    /**
+     * The ride just continued, until its first kept fix. Finished before then, nothing more was
+     * ridden, so it ends at the cut-off.
+     */
+    private var notYetRidden: RestoredRecording? = null
 
     // Saving: fixes are buffered and written in batches, so a crash loses at most ~10 s.
     private val writer by lazy { (application as ActivityStatsApp).recordingWriter }
@@ -107,6 +123,7 @@ class LocationTrackingService : Service() {
             // fix" on screen; kept out of GpsData, since it means nothing after a reboot.
             val newestElapsedMs = result.locations.maxOf { it.elapsedRealtimeNanos } / 1_000_000L
             waitingForFix = false
+            if (newlyKept > 0) notYetRidden = null
             TrackingState.update {
                 it.copy(
                     fixes = (newFixes.reversed() + it.fixes).take(MAX_FIXES),
@@ -153,14 +170,16 @@ class LocationTrackingService : Service() {
             ACTION_STOP -> stopTracking(intent.getStringExtra(EXTRA_TITLE))
             ACTION_PAUSE -> pauseTracking()
             ACTION_RESUME -> resumeTracking()
+            ACTION_CONTINUE -> continueTracking(intent.getStringExtra(EXTRA_RIDE_ID))
             else -> startTracking()
         }
-        // A recording can't be resumed after the system kills the process, so don't restart.
+        // Without background location, recording can't restart by itself after the system kills
+        // the process. The Record screen asks the rider to continue or finish instead.
         return START_NOT_STICKY
     }
 
     private fun startTracking() {
-        if (isRunning) return
+        if (isRunning || isLoading) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -176,37 +195,110 @@ class LocationTrackingService : Service() {
         pausedAtMillis = null
         pausedMs = 0L
         waitingForFix = true
+        notYetRidden = null
         activityId = UUID.randomUUID().toString()
         pendingFixes.clear()
         lastSavedAtMillis = startedAtMillis
         val id = activityId
         val startedAt = startedAtMillis
         writer.enqueue { startActivity(id, startedAt) }
-        // Must be called promptly after startForegroundService().
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildNotification(stats = ActivityStats(), kept = 0, total = 0),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            } else {
-                0
-            },
-        )
+        goToForeground(buildNotification(stats = ActivityStats(), kept = 0, total = 0))
         isRunning = true
 
-        val locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
         TrackingState.update {
             TrackingUiState(
                 isTracking = true,
                 startedAtMillis = startedAtMillis,
-                locationServicesOff = !LocationManagerCompat.isLocationEnabled(locationManager),
+                locationServicesOff = isLocationOff(),
             )
         }
         requestUpdates()
     }
 
-    @SuppressLint("MissingPermission") // checked in startTracking()
+    /** Must be called promptly after startForegroundService(). */
+    private fun goToForeground(notification: Notification) = ServiceCompat.startForeground(
+        this,
+        NOTIFICATION_ID,
+        notification,
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0,
+    )
+
+    private fun isLocationOff(): Boolean =
+        !LocationManagerCompat.isLocationEnabled(getSystemService(LOCATION_SERVICE) as LocationManager)
+
+    /**
+     * Loads the ride [rideId], which was cut off, and carries on recording it. Until it is loaded
+     * nothing about it changes, so if this fails the rider is simply asked again.
+     */
+    private fun continueTracking(rideId: String?) {
+        if (isLoading) return
+        if (isRunning) {
+            TrackingState.update { it.copy(isContinuing = false) }
+            return
+        }
+        if (rideId == null ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return giveUpContinuing()
+        }
+        try {
+            // Before loading, which can take longer than Android waits for this.
+            goToForeground(continuingNotification())
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Couldn't go to the foreground to continue a ride", e)
+            return giveUpContinuing()
+        }
+        val app = application as ActivityStatsApp
+        continueJob = app.appScope.launch(Dispatchers.Main) {
+            try {
+                // Off the main thread: a long ride has tens of thousands of points.
+                val restored = withContext(Dispatchers.Default) {
+                    app.activityRepository.unfinishedRide(rideId)?.let { (ride, points) ->
+                        restoreRecording(ride.startedAt, points, System.currentTimeMillis(), MAX_FIXES)
+                    }
+                }
+                // Null means it was finished or deleted meanwhile: nothing left to ask about.
+                if (restored == null) giveUpContinuing() else carryOn(rideId, restored)
+                app.cutOffRide.value = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Couldn't continue a ride", e)
+                giveUpContinuing()
+            }
+        }
+    }
+
+    /** Starts recording from where [restored] left off, in a new stretch. */
+    private fun carryOn(rideId: String, restored: RestoredRecording) {
+        activityId = rideId
+        startedAtMillis = restored.state.startedAtMillis
+        seq = restored.lastSeq
+        filter = GpsFilter()
+        stats = restored.stats
+        stretch = restored.nextStretch
+        pausedAtMillis = null
+        pausedMs = restored.state.pausedMs
+        waitingForFix = true
+        notYetRidden = restored
+        pendingFixes.clear()
+        lastSavedAtMillis = System.currentTimeMillis()
+        // Last of what can fail, so a failure leaves nothing half started.
+        requestUpdates()
+        isRunning = true
+        TrackingState.update { restored.state.copy(locationServicesOff = isLocationOff()) }
+        postNotification()
+    }
+
+    /** Stops without having touched the ride; the Record screen goes on asking about it. */
+    private fun giveUpContinuing() {
+        TrackingState.update { it.copy(isContinuing = false) }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    @SuppressLint("MissingPermission") // checked in startTracking() and continueTracking()
     private fun requestUpdates() {
         client.requestLocationUpdates(request, callback, Looper.getMainLooper())
     }
@@ -257,18 +349,24 @@ class LocationTrackingService : Service() {
 
     /** Stops a service that was started only to handle a stale notification button. */
     private fun stopIfIdle() {
+        if (isLoading) return // a ride is being continued
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     /** Finishes the ride, named [title], or with its default name if null (as from the notification). */
     private fun stopTracking(title: String?) {
+        if (isLoading) return // nothing to finish yet
         if (isRunning) endRecording(title)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        if (isLoading) {
+            continueJob?.cancel()
+            TrackingState.update { it.copy(isContinuing = false) }
+        }
         if (isRunning) endRecording()
         settingsJob?.cancel()
         super.onDestroy()
@@ -278,17 +376,27 @@ class LocationTrackingService : Service() {
      * Stops GPS, saves the last fixes and finalizes the activity, named [title] if given. Stats
      * are frozen at this moment: full elapsed time, no current speed. Finishing while paused ends
      * the ride when the pause began, so time sat paused before pressing Finish isn't added.
+     * Finishing a continued ride before it got anywhere ends it at the cut-off, for the same reason.
      */
     private fun endRecording(title: String? = null) {
         client.removeLocationUpdates(callback)
         isRunning = false
-        val endedAt = pausedAtMillis ?: System.currentTimeMillis()
+        val unridden = notYetRidden
+        notYetRidden = null
+        val endedAt = unridden?.cutOffAtMillis ?: pausedAtMillis ?: System.currentTimeMillis()
         pausedAtMillis = null
         val finalStats = stats.snapshot(endedAt).copy(currentSpeedMps = 0.0, isPaused = false)
         savePending(finalStats, endedAt)
         val id = activityId
         writer.enqueue { finishActivity(id, endedAt, finalStats, title) }
-        TrackingState.update { it.copy(isTracking = false, stats = finalStats, pausedAtMillis = null) }
+        TrackingState.update {
+            it.copy(
+                isTracking = false,
+                stats = finalStats,
+                pausedAtMillis = null,
+                pausedMs = unridden?.pausedBeforeCutOffMs ?: it.pausedMs,
+            )
+        }
     }
 
     /** Queues the buffered fixes and the stats so far for saving. */
@@ -376,6 +484,16 @@ class LocationTrackingService : Service() {
             .build()
     }
 
+    /** Shown while a ride being continued loads. No buttons: there is nothing to pause or finish yet. */
+    private fun continuingNotification(): Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_notification_tracking)
+        .setContentTitle("Continuing your ride")
+        .setOngoing(true)
+        .setSilent(true)
+        .setCategory(NotificationCompat.CATEGORY_WORKOUT)
+        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        .build()
+
     /** The time the notification shows: moving time with auto-pause on, else time less pauses. */
     private fun timerMs(stats: ActivityStats): Long {
         if (autoPause) return stats.movingMs
@@ -402,6 +520,7 @@ class LocationTrackingService : Service() {
     )
 
     companion object {
+        private const val TAG = "LocationTrackingService"
         private const val CHANNEL_ID = "tracking"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_START = "com.danielbrog.activitystats.action.START_TRACKING"
@@ -409,6 +528,8 @@ class LocationTrackingService : Service() {
         private const val EXTRA_TITLE = "com.danielbrog.activitystats.extra.TITLE"
         private const val ACTION_PAUSE = "com.danielbrog.activitystats.action.PAUSE_TRACKING"
         private const val ACTION_RESUME = "com.danielbrog.activitystats.action.RESUME_TRACKING"
+        private const val ACTION_CONTINUE = "com.danielbrog.activitystats.action.CONTINUE_TRACKING"
+        private const val EXTRA_RIDE_ID = "com.danielbrog.activitystats.extra.RIDE_ID"
         private const val MAX_FIXES = 1_000
         private const val SAVE_EVERY_FIXES = 10
         private const val SAVE_EVERY_MS = 10_000L
@@ -420,6 +541,27 @@ class LocationTrackingService : Service() {
                 context,
                 Intent(context, LocationTrackingService::class.java).setAction(ACTION_START),
             )
+        }
+
+        /**
+         * Carries on recording the ride [rideId], which was cut off. As for [start], call from
+         * the foreground with fine location granted.
+         */
+        @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        fun continueRide(context: Context, rideId: String) {
+            // Set here, not in the service, so nothing else can be pressed before that starts.
+            TrackingState.update { it.copy(isContinuing = true) }
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, LocationTrackingService::class.java)
+                        .setAction(ACTION_CONTINUE)
+                        .putExtra(EXTRA_RIDE_ID, rideId),
+                )
+            } catch (e: RuntimeException) {
+                Log.e(TAG, "Couldn't start the service to continue a ride", e)
+                TrackingState.update { it.copy(isContinuing = false) }
+            }
         }
 
         /**
