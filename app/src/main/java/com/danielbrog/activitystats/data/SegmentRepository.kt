@@ -193,8 +193,8 @@ class SegmentRepository(
 
     override suspend fun pendingSegmentUploads(userId: String): List<SegmentEntity> = segments.pendingUploads(userId)
 
-    override suspend fun markSegmentSynced(id: String, sentUpdatedAt: Long) {
-        segments.markSynced(id, sentUpdatedAt)
+    override suspend fun markSegmentSynced(id: String, sentUpdatedAt: Long, storedUpdatedAt: Long) {
+        segments.markSynced(id, sentUpdatedAt, storedUpdatedAt)
     }
 
     override suspend fun markSegmentFailed(id: String, sentUpdatedAt: Long) = segments.markFailed(id, sentUpdatedAt)

@@ -11,8 +11,8 @@ import kotlinx.serialization.Serializable
 
 /** What happened to a summary sent with `PUT /activities/{id}`. */
 sealed interface PutResult {
-    /** Saved: the cloud now has this copy. */
-    data object Applied : PutResult
+    /** Saved: the cloud now has this copy. See [parseStoredUpdatedAt] for [storedUpdatedAt]. */
+    data class Applied(val storedUpdatedAt: Long? = null) : PutResult
 
     /** The cloud's copy is newer (a 409), so it was kept; here it is. */
     data class Newer(val cloud: CloudCopy) : PutResult
@@ -23,8 +23,8 @@ sealed interface PutResult {
 
 /** What happened to a segment sent with `PUT /segments/{id}`. */
 sealed interface SegmentPutResult {
-    /** Saved: the cloud now has this copy. */
-    data object Applied : SegmentPutResult
+    /** Saved: the cloud now has this copy. See [parseStoredUpdatedAt] for [storedUpdatedAt]. */
+    data class Applied(val storedUpdatedAt: Long? = null) : SegmentPutResult
 
     /** The cloud's copy is newer (a 409), so it was kept; here it is. */
     data class Newer(val cloud: CloudSegment) : SegmentPutResult
@@ -185,7 +185,7 @@ internal fun segmentPutResultOf(code: Int, body: String): SegmentPutResult {
     }
     if (code == 400) parseSegmentConflict(body)?.let { return SegmentPutResult.LineChanged(it) }
     return when (outcomeOf(code)) {
-        Outcome.Ok -> SegmentPutResult.Applied
+        Outcome.Ok -> SegmentPutResult.Applied(parseStoredUpdatedAt(body))
         Outcome.Retry -> throw retryFor(code)
         Outcome.Skip -> SegmentPutResult.Rejected(code)
     }
@@ -282,7 +282,7 @@ class HttpSyncApi(private val apiUrl: String, private val accessToken: String) :
         summaryLimitOf(code, body)?.let { throw it }
         if (code == 409) return parseConflict(body)?.let { PutResult.Newer(it) } ?: PutResult.Rejected(code)
         return when (outcomeOf(code)) {
-            Outcome.Ok -> PutResult.Applied
+            Outcome.Ok -> PutResult.Applied(parseStoredUpdatedAt(body))
             Outcome.Retry -> throw retryFor(code)
             Outcome.Skip -> PutResult.Rejected(code)
         }

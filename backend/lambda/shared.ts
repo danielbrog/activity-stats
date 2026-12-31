@@ -80,6 +80,17 @@ export function requireEnv(name: string): string {
   return value;
 }
 
+/**
+ * A stored ride or segment with its edit time (`updatedAt`) no later than its save (`syncedAt`).
+ * New saves are stored that way already; an older copy may still carry a time from a phone whose
+ * clock was ahead. The save conditions in put-activity.ts and put-segment.ts compare the same way.
+ */
+export function withCappedEditTime(item: Record<string, unknown>): Record<string, unknown> {
+  const { updatedAt, syncedAt } = item;
+  if (typeof updatedAt !== 'number' || typeof syncedAt !== 'number' || updatedAt <= syncedAt) return item;
+  return { ...item, updatedAt: syncedAt };
+}
+
 /** A listing's page position, handed to the app as an opaque string. */
 export const encodeCursor = (key: Record<string, unknown>) =>
   Buffer.from(JSON.stringify(key), 'utf8').toString('base64url');

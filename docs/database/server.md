@@ -49,8 +49,8 @@ ride's UUID from the phone).
 | `maxSpeedMps` | N | no | |
 | `elevationGainMeters` | N | yes | |
 | `title` | S | no | 1–200 characters (the app itself caps at 60) |
-| `updatedAt` | N | no | the phone's edit time; decides which copy is newer |
-| `deletedAt` | N | yes | soft delete, so deletions reach every device |
+| `updatedAt` | N | no | the phone's edit time, saved no later than `syncedAt`; decides which copy is newer |
+| `deletedAt` | N | yes | soft delete, so deletions reach every device; saved no later than `syncedAt` |
 | `syncedAt` | N | no | the server's time, stamped on every save |
 
 Not stored: `syncState` and `trackUploaded` (phone-only bookkeeping) and the box (worked out on
@@ -64,7 +64,17 @@ depend on any phone's clock being right.
 
 - **Saving (`PUT /activities/{id}`):** the item is written only if there's no stored copy, or the
   stored copy's `updatedAt` isn't newer. Otherwise nothing changes and the reply is 409 with the
-  stored copy, which the phone then takes. Sending the same copy twice is harmless.
+  stored copy, which the phone then takes. Sending the same copy twice is harmless,
+  unless its time is ahead of the server's (next point).
+- **Times ahead of the server:** an `updatedAt` or `deletedAt` later than the server's clock (the
+  phone's was ahead) is stored as `syncedAt`, so it can't beat every later edit. The 200 reply,
+  `{ "applied": true, "syncedAt": …, "updatedAt": … }`, says which edit time was stored, and the
+  phone takes it. If that reply is lost, the edit is sent again and counts as made then,
+  so it can replace another phone's edit made in between.
+  `startedAt` and `endedAt` are stored as sent.
+- **Copies saved before that rule** can have an `updatedAt` later than their `syncedAt`. Their edit
+  time counts as `syncedAt`, both when a save is compared with them and when they are sent to a
+  phone.
 - **Only known fields are stored:** `parseSummary` checks each field and drops anything else, so
   nothing like another user's id can be slipped in.
 - **Listing (`GET /activities?since=…`):** a query on `bySyncedAt` for `syncedAt > since`, in pages
@@ -138,8 +148,8 @@ Segment item:
 | `path` | S | encoded polyline (characters `?`–`~` only), at most 50,000 characters |
 | `distanceMeters` | N | 100 m – 100 km |
 | `sport` | S | an activity type, the same list as rides: `ride` / `run` / `walk` |
-| `createdAt`, `updatedAt` | N | phone time, at most a day ahead of the server's; `updatedAt` decides which copy is newer |
-| `deletedAt` | N | null unless deleted |
+| `createdAt`, `updatedAt` | N | phone time, saved no later than `syncedAt`; `updatedAt` decides which copy is newer |
+| `deletedAt` | N | null unless deleted; saved no later than `syncedAt` |
 | `syncedAt` | N | server time, stamped on every save |
 
 Indexes:
@@ -158,8 +168,9 @@ Indexes:
   can take it. A newer copy with no `deletedAt` brings a deleted segment back: that's how Undo
   syncs, as for rides. Every save, creating one included, first counts towards the daily edit
   limit (see `Usage`): past it, `429` and nothing is stored.
-- **Times more than a day ahead are refused,** so a phone with a wildly wrong clock can't stamp
-  a far-future `updatedAt` that would make every later edit look older.
+- **Times ahead of the server** are stored as `syncedAt`, `createdAt` included. An older copy's
+  `updatedAt` is read the same way, as for rides. The 200 reply is the same too. The admin routes use the stored
+  `updatedAt` as it is.
 - **Only the rider's fields are stored:** `parseSegment` drops everything else, including any
   `status`, `verifiedSegmentId` or `queue`, so a phone can never set its own review state.
 - **Listing (`GET /segments?since=…`):** a query on `bySyncedAt` for `syncedAt > since`, in pages

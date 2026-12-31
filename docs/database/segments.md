@@ -101,7 +101,7 @@ Key: `userId` (partition) + `sk` (sort). Two item types per segment, split by wh
 | path | S | at most 50 KB |
 | distanceMeters | N | 100 m – 100 km |
 | sport | S | an activity type: the same list as rides (`ACTIVITY_TYPES` in `backend/lambda/shared.ts`); fixed once created |
-| createdAt, updatedAt | N | phone time; `updatedAt` decides which copy is newer |
+| createdAt, updatedAt | N | phone time, saved no later than `syncedAt`; `updatedAt` decides which copy is newer |
 | deletedAt | N? | soft delete |
 | syncedAt | N | server time, stamped on every write |
 
@@ -171,7 +171,7 @@ catalogue slices.
 
 | Route | Who | Work |
 |---|---|---|
-| `PUT /segments/{id}` | rider | Put `SEG#id` if new or not older than stored; else 409 with the stored copy. Each save counts towards the daily edit limit (429 past it) |
+| `PUT /segments/{id}` | rider | Put `SEG#id` if new or not older than stored; else 409 with the stored copy. Times ahead of the server are stored as its own. Each save counts towards the daily edit limit (429 past it) |
 | `GET /segments?since=T` | rider | Query `bySyncedAt`, `syncedAt > T` (the phone asks from 5 minutes before its cursor) |
 | `POST /segments/{id}/submit` | rider | Transaction: check `SEG#id` exists and isn't deleted; review → `SUBMITTED` with `queue`; run the duplicate check (later) |
 | `POST /segments/{id}/withdraw` | rider | Review `SUBMITTED` → `PRIVATE`, remove `queue` |

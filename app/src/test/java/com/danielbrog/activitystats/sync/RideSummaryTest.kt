@@ -70,4 +70,17 @@ class RideSummaryTest {
     fun aConflictWithoutACopyGivesNull() {
         assertNull(parseConflict("""{"applied":false,"current":null}"""))
     }
+
+    @Test
+    fun aSavedReplyGivesTheTimeTheServerStored() {
+        assertEquals(5_000L, parseStoredUpdatedAt("""{"applied":true,"syncedAt":6000,"updatedAt":5000}"""))
+    }
+
+    @Test
+    fun aSavedReplyWithoutAStoredTimeGivesNull() {
+        assertNull(parseStoredUpdatedAt("""{"applied":true,"syncedAt":6000}""")) // an older backend
+        assertNull(parseStoredUpdatedAt("""{"applied":true,"updatedAt":null}"""))
+        assertNull(parseStoredUpdatedAt("<html>"))
+        assertNull(parseStoredUpdatedAt(""))
+    }
 }

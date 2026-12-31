@@ -266,14 +266,15 @@ class SegmentRepositoryTest {
     fun renamingChangesTheNameAndRefusesABlankOne() = runBlocking {
         rideAlong("first", 1_000_000L)
         val id = createAndMatch("Road")
-        assertTrue(segments.rename(id, "  Hill climb  ", nowMillis = 20_000_000L))
+        val renamedAt = checkNotNull(segments.getSegment(id)).updatedAt + 1_000
+        assertTrue(segments.rename(id, "  Hill climb  ", nowMillis = renamedAt))
         val renamed = checkNotNull(segments.segment(id).first()) { "the segment should still be there" }
         assertEquals("Hill climb", renamed.name)
-        assertEquals(20_000_000L, renamed.updatedAt)
+        assertEquals(renamedAt, renamed.updatedAt)
 
         assertFalse(segments.rename(id, "   ")) // blank
-        assertFalse(segments.rename(id, "Hill climb", nowMillis = 30_000_000L)) // unchanged: not an edit
-        assertEquals(20_000_000L, segments.segment(id).first()?.updatedAt)
+        assertFalse(segments.rename(id, "Hill climb", nowMillis = renamedAt + 1_000)) // unchanged: not an edit
+        assertEquals(renamedAt, segments.segment(id).first()?.updatedAt)
         assertFalse(segments.rename("missing", "Anything")) // no such segment
     }
 
@@ -418,11 +419,46 @@ class SegmentRepositoryTest {
         sql.execSQL("UPDATE segments SET userId = 'me', syncState = 'PENDING', updatedAt = 5 WHERE id = '$id'")
         assertEquals(listOf(id), segments.pendingSegmentUploads("me").map { it.id })
 
-        segments.markSegmentSynced(id, sentUpdatedAt = 4) // edited since that copy was sent
+        segments.markSegmentSynced(id, sentUpdatedAt = 4, storedUpdatedAt = 4) // edited since that copy was sent
         assertEquals(SyncState.PENDING, segments.getSegment(id)?.syncState)
-        segments.markSegmentSynced(id, sentUpdatedAt = 5)
+        segments.markSegmentSynced(id, sentUpdatedAt = 5, storedUpdatedAt = 5)
         assertEquals(SyncState.SYNCED, segments.getSegment(id)?.syncState)
         assertTrue(segments.pendingSegmentUploads("me").isEmpty())
+    }
+
+    @Test
+    fun anEditIsNewerThanTheLastOneEvenIfTheClockWentBack() = runBlocking {
+        rideAlong("first", 1_000_000L)
+        val id = createAndMatch("Road")
+        val made = checkNotNull(segments.getSegment(id)).updatedAt // later than every time below
+
+        segments.rename(id, "Hill climb", nowMillis = 10L)
+        assertEquals(made + 1, segments.getSegment(id)?.updatedAt)
+        segments.delete(id, nowMillis = 10L)
+        assertEquals(made + 2, segments.getSegment(id)?.updatedAt)
+        assertEquals(10L, segments.getSegment(id)?.deletedAt) // when the rider deleted it
+        segments.restore(id, nowMillis = 10L)
+        assertEquals(made + 3, segments.getSegment(id)?.updatedAt)
+        assertNull(segments.getSegment(id)?.deletedAt)
+    }
+
+    @Test
+    fun aSyncedSegmentTakesTheTimeTheServerStored() = runBlocking {
+        rideAlong("first", 1_000_000L)
+        val sql = db.openHelper.writableDatabase
+        val id = createAndMatch("Road")
+        val waiting = "UPDATE segments SET userId = 'me', syncState = 'PENDING', createdAt = 80, updatedAt = 90"
+        sql.execSQL("$waiting, deletedAt = NULL WHERE id = '$id'")
+        segments.markSegmentSynced(id, sentUpdatedAt = 90, storedUpdatedAt = 50)
+        val live = checkNotNull(segments.getSegment(id))
+        assertEquals(50L, live.createdAt)
+        assertEquals(50L, live.updatedAt)
+        assertNull(live.deletedAt)
+        assertEquals(SyncState.SYNCED, live.syncState)
+
+        sql.execSQL("$waiting, deletedAt = 90 WHERE id = '$id'")
+        segments.markSegmentSynced(id, sentUpdatedAt = 90, storedUpdatedAt = 50)
+        assertEquals(50L, segments.getSegment(id)?.deletedAt)
     }
 
     @Test
@@ -468,11 +504,11 @@ class SegmentRepositoryTest {
     fun aSegmentRestoredInTheCloudComesBackWithItsEfforts() = runBlocking {
         rideAlong("first", 1_000_000L)
         val id = createAndMatch("Road")
-        segments.delete(id, nowMillis = 10L)
+        segments.delete(id)
         val restored = checkNotNull(segments.getSegment(id)).let {
             CloudSegment(
                 id, it.name, it.path, it.distanceMeters, it.sport, it.createdAt,
-                updatedAt = 20L, deletedAt = null, syncedAt = 30L,
+                updatedAt = it.updatedAt + 1, deletedAt = null, syncedAt = 30L,
             )
         }
         assertTrue(segments.applyCloudSegment(restored))
@@ -497,7 +533,7 @@ class SegmentRepositoryTest {
     fun aLineChangeKeepsANewerRenameOnThePhone() = runBlocking {
         rideAlong("first", 1_000_000L)
         val id = createAndMatch("Road")
-        segments.rename(id, "Hill climb", nowMillis = 5_000L)
+        segments.rename(id, "Hill climb")
         val made = checkNotNull(segments.getSegment(id))
         val older =
             CloudSegment(
@@ -507,14 +543,14 @@ class SegmentRepositoryTest {
                 made.distanceMeters,
                 made.sport,
                 made.createdAt,
-                updatedAt = 4_000L,
+                updatedAt = made.updatedAt - 1,
                 syncedAt = 30L,
             )
         assertFalse(segments.replaceWithCloudSegment(older)) // still has an edit to upload
         awaitSegmentMatching()
         val after = checkNotNull(segments.getSegment(id))
         assertEquals("Hill climb", after.name)
-        assertEquals(5_000L, after.updatedAt)
+        assertEquals(made.updatedAt, after.updatedAt)
         assertEquals(listOf("first"), segments.effortsFor(id).first().map { it.activityId })
     }
 

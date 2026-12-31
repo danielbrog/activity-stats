@@ -70,9 +70,16 @@ class UploaderTest {
             }
         }
 
-        override suspend fun markSynced(id: String, sentUpdatedAt: Long) {
+        override suspend fun markSynced(id: String, sentUpdatedAt: Long, storedUpdatedAt: Long) {
+            // Same rule as the real query: only the waiting copy that was sent takes the stored time.
             val current = rides.getValue(id)
-            if (current.updatedAt == sentUpdatedAt) rides[id] = current.copy(syncState = SyncState.SYNCED)
+            if (current.syncState == SyncState.PENDING && current.updatedAt == sentUpdatedAt) {
+                rides[id] = current.copy(
+                    updatedAt = storedUpdatedAt,
+                    deletedAt = current.deletedAt?.coerceAtMost(storedUpdatedAt),
+                    syncState = SyncState.SYNCED,
+                )
+            }
         }
 
         override suspend fun applyCloudCopy(id: String, cloud: CloudCopy): Boolean {
@@ -95,7 +102,7 @@ class UploaderTest {
     private class FakeApi : SyncApi {
         val calls = mutableListOf<String>()
         val uploaded = mutableMapOf<String, ByteArray>()
-        var answers: (String) -> PutResult = { PutResult.Applied }
+        var answers: (String) -> PutResult = { PutResult.Applied() }
         var failOn: String? = null
 
         /** Calls ("track a", "summary a") the server answers with this error code. */
@@ -198,6 +205,51 @@ class UploaderTest {
     }
 
     @Test
+    fun aRideSentWithATimeAheadTakesTheTimeTheServerStored() {
+        val store = FakeStore(
+            listOf(
+                ride("live", trackUploaded = true, updatedAt = 900_000L),
+                ride("deleted", trackUploaded = true, updatedAt = 900_000L, deletedAt = 900_000L),
+            ),
+        )
+        run(store, FakeApi().apply { answers = { PutResult.Applied(storedUpdatedAt = 70_000L) } })
+
+        val live = store.rides.getValue("live")
+        assertEquals(70_000L, live.updatedAt)
+        assertNull(live.deletedAt)
+        assertEquals(SyncState.SYNCED, live.syncState)
+        val deleted = store.rides.getValue("deleted")
+        assertEquals(70_000L, deleted.updatedAt)
+        assertEquals(70_000L, deleted.deletedAt)
+    }
+
+    @Test
+    fun aReplyWithoutAStoredTimeKeepsWhatWasSent() {
+        // An older backend's reply. The deleted ride must stay deleted.
+        val store = FakeStore(listOf(ride("a", trackUploaded = true, updatedAt = 80_000L, deletedAt = 80_000L)))
+        run(store, FakeApi())
+        val saved = store.rides.getValue("a")
+        assertEquals(80_000L, saved.updatedAt)
+        assertEquals(80_000L, saved.deletedAt)
+        assertEquals(SyncState.SYNCED, saved.syncState)
+    }
+
+    @Test
+    fun anEditMadeDuringTheUploadIsNotGivenTheStoredTime() {
+        val store = FakeStore(listOf(ride("a", trackUploaded = true, updatedAt = 900_000L)))
+        val api = FakeApi().apply {
+            beforeAnswer =
+                { id -> store.rides[id] = store.rides.getValue(id).copy(title = "New name", updatedAt = 900_001L) }
+            answers = { PutResult.Applied(storedUpdatedAt = 70_000L) }
+        }
+        run(store, api)
+        val saved = store.rides.getValue("a")
+        assertEquals("New name", saved.title)
+        assertEquals(900_001L, saved.updatedAt)
+        assertEquals(SyncState.PENDING, saved.syncState)
+    }
+
+    @Test
     fun anEditMadeDuringTheUploadIsKeptOverAnOlderCloudCopy() {
         val store = FakeStore(listOf(ride("a", trackUploaded = true, updatedAt = 61_000L)))
         val api = FakeApi().apply {
@@ -293,7 +345,7 @@ class UploaderTest {
             )
         val api = FakeApi().apply {
             rejectTrackFor = "a"
-            answers = { id -> if (id == "b") PutResult.Rejected(400) else PutResult.Applied }
+            answers = { id -> if (id == "b") PutResult.Rejected(400) else PutResult.Applied() }
         }
         val report = run(store, api)
 

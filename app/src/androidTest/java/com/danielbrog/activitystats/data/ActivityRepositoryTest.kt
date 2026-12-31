@@ -7,10 +7,12 @@ import com.danielbrog.activitystats.location.FixStatus
 import com.danielbrog.activitystats.location.GpsData
 import com.danielbrog.activitystats.location.restoreRecording
 import com.danielbrog.activitystats.stats.ActivityStats
+import com.danielbrog.activitystats.sync.CloudCopy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -104,9 +106,9 @@ class ActivityRepositoryTest {
         repo.finishActivity("named", start + 600_000, ActivityStats(), title = "Lakeshore loop")
         val saved = repo.getActivity("named")!!
         assertEquals("Lakeshore loop", saved.title)
-        // Saved in the same step as the end time: no separate edit, so nothing extra to sync.
+        // Saved in the same step as the end time, as an edit just after it.
         assertEquals(start + 600_000, saved.endedAt)
-        assertEquals(start + 600_000, saved.updatedAt)
+        assertEquals(start + 600_001, saved.updatedAt)
     }
 
     @Test
@@ -188,11 +190,53 @@ class ActivityRepositoryTest {
         assertEquals(SyncState.PENDING, repo.getActivity("synced")!!.syncState)
     }
 
+    @Test
+    fun anEditIsNewerThanTheLastOneEvenIfTheClockWentBack() = runBlocking {
+        val ahead = start + 3 * 86_400_000L
+        listOf("renamed", "deleted", "restored").forEach { insertFinished(it, SyncState.SYNCED, updatedAt = ahead) }
+
+        repo.rename("renamed", "New name", nowMillis = start)
+        repo.delete("deleted", nowMillis = start)
+        repo.delete("restored", nowMillis = start)
+        repo.restore("restored", nowMillis = start)
+
+        assertEquals(ahead + 1, repo.getActivity("renamed")!!.updatedAt)
+        assertEquals(ahead + 1, repo.getActivity("deleted")!!.updatedAt)
+        assertEquals(start, repo.getActivity("deleted")!!.deletedAt) // when the rider deleted it
+        assertEquals(ahead + 2, repo.getActivity("restored")!!.updatedAt)
+        assertNull(repo.getActivity("restored")!!.deletedAt)
+        // The cloud's copy from before the edit no longer wins.
+        assertFalse(repo.applyCloudCopy("deleted", CloudCopy("Ride", updatedAt = ahead)))
+    }
+
+    @Test
+    fun aSyncedRideTakesTheTimeTheServerStored() = runBlocking {
+        val ahead = start + 3 * 86_400_000L
+        insertFinished("live", SyncState.PENDING, updatedAt = ahead)
+        insertFinished("deleted", SyncState.PENDING, updatedAt = ahead, deletedAt = ahead)
+        insertFinished("deleted-before", SyncState.PENDING, updatedAt = ahead, deletedAt = start - 5)
+        insertFinished("edited", SyncState.PENDING, updatedAt = ahead + 1) // edited after that copy was sent
+        listOf("live", "deleted", "deleted-before", "edited").forEach {
+            repo.markSynced(it, sentUpdatedAt = ahead, storedUpdatedAt = start)
+        }
+
+        val live = repo.getActivity("live")!!
+        assertEquals(start, live.updatedAt)
+        assertNull(live.deletedAt)
+        assertEquals(SyncState.SYNCED, live.syncState)
+        assertEquals(start, repo.getActivity("deleted")!!.deletedAt)
+        assertEquals(start - 5, repo.getActivity("deleted-before")!!.deletedAt)
+        assertEquals(ahead + 1, repo.getActivity("edited")!!.updatedAt)
+        assertEquals(SyncState.PENDING, repo.getActivity("edited")!!.syncState)
+    }
+
     private suspend fun insertFinished(
         id: String,
         syncState: SyncState,
         userId: String? = "me",
         elevation: Double? = 10.0,
+        updatedAt: Long = start,
+        deletedAt: Long? = null,
     ) = db.activityDao().insertActivity(
         ActivityEntity(
             id = id,
@@ -200,7 +244,8 @@ class ActivityRepositoryTest {
             startedAt = start,
             endedAt = start + 60_000,
             title = "Ride",
-            updatedAt = start,
+            updatedAt = updatedAt,
+            deletedAt = deletedAt,
             syncState = syncState,
             elevationGainMeters = elevation,
         ),

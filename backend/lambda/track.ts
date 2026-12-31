@@ -1,5 +1,4 @@
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { MAX_CLOCK_AHEAD_MS } from './segment';
 
 /**
  * The largest track file accepted, gzipped, in bytes. A fix is about 38 bytes gzipped and the
@@ -16,6 +15,9 @@ export const MAX_UNZIPPED_BYTES = 8_000_000;
 
 /** The most fixes one track may hold: about 11 hours at one a second, well past MAX_TRACK_BYTES. */
 export const MAX_FIXES = 40_000;
+
+/** A phone's clock can be off, but not by more than this: a fix further ahead is refused. */
+const MAX_CLOCK_AHEAD_MS = 24 * 60 * 60 * 1000;
 
 /** The track file versions this backend reads; the app's TrackFile.VERSION. */
 export const TRACK_VERSIONS = [2] as const;

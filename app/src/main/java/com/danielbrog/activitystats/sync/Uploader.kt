@@ -21,8 +21,11 @@ interface SyncStore {
      */
     suspend fun markFailed(id: String, sentUpdatedAt: Long)
 
-    /** Marks the ride synced unless it changed after the copy at [sentUpdatedAt] was sent. */
-    suspend fun markSynced(id: String, sentUpdatedAt: Long)
+    /**
+     * Marks the ride synced unless it changed after the copy at [sentUpdatedAt] was sent. It takes
+     * [storedUpdatedAt], the edit time the server stored.
+     */
+    suspend fun markSynced(id: String, sentUpdatedAt: Long, storedUpdatedAt: Long)
 
     /**
      * Takes the cloud's copy and marks the ride synced, unless the phone's copy is newer (it
@@ -122,8 +125,8 @@ class Uploader(
                     store.markTrackUploaded(ride.id)
                 }
                 when (val result = api.putActivity(ride.id, RideSummary.from(ride))) {
-                    PutResult.Applied -> {
-                        store.markSynced(ride.id, ride.updatedAt)
+                    is PutResult.Applied -> {
+                        store.markSynced(ride.id, ride.updatedAt, result.storedUpdatedAt ?: ride.updatedAt)
                         synced++
                     }
                     // If the phone's copy changed meanwhile, it is newer still and goes up next time.

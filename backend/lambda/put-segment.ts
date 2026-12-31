@@ -17,7 +17,8 @@ const USAGE_TABLE = requireEnv('USAGE_TABLE_NAME');
  * deleted segment back (that's how Undo syncs). A segment's line and sport are fixed once
  * created: a copy that tries to change them is refused with a 400. If the stored copy is
  * newer, nothing changes and it comes back with a 409. Both refusals carry the stored copy,
- * so the phone can take it. syncedAt is stamped here, from the server's clock.
+ * so the phone can take it. syncedAt is stamped here, from the server's clock, and a time the
+ * phone sent that is later than it is stored as syncedAt, as for rides (see put-activity.ts).
  *
  * Every save, creating a segment included, counts towards the day's [EDITS], before anything
  * is written: past the limit the reply is a 429 and nothing is stored.
@@ -36,18 +37,29 @@ export const handler = async (event: ApiEvent): Promise<ApiResult> => {
   const sk = segmentKey(segmentId);
   const segment = parsed.value;
   const syncedAt = Date.now();
+  const updatedAt = Math.min(segment.updatedAt, syncedAt);
   try {
     await db.send(
       new PutCommand({
         TableName: TABLE,
-        Item: { ...segment, userId, sk, syncedAt },
+        Item: {
+          ...segment,
+          createdAt: Math.min(segment.createdAt, syncedAt),
+          updatedAt,
+          deletedAt: segment.deletedAt === null ? null : Math.min(segment.deletedAt, syncedAt),
+          userId,
+          sk,
+          syncedAt,
+        },
+        // The stored edit time counts as no later than its save (see withCappedEditTime).
         ConditionExpression:
-          'attribute_not_exists(sk) OR (updatedAt <= :updatedAt AND #path = :path AND sport = :sport)',
+          'attribute_not_exists(sk) OR ' +
+          '((updatedAt <= :updatedAt OR syncedAt <= :updatedAt) AND #path = :path AND sport = :sport)',
         ExpressionAttributeNames: { '#path': 'path' },
-        ExpressionAttributeValues: { ':updatedAt': segment.updatedAt, ':path': segment.path, ':sport': segment.sport },
+        ExpressionAttributeValues: { ':updatedAt': updatedAt, ':path': segment.path, ':sport': segment.sport },
       }),
     );
-    return json(200, { applied: true, syncedAt });
+    return json(200, { applied: true, syncedAt, updatedAt });
   } catch (e) {
     if (!(e instanceof ConditionalCheckFailedException)) throw e;
     // An up-to-date read: the copy that just won must come back, not an older one. There are

@@ -115,7 +115,7 @@ class ActivityRepository(
             )
             activities.setElevationGain(id, ElevationGain.of(saved))
             saveBounds(id, saved)
-            // rename keeps the sync bookkeeping right; here updatedAt is already the end time.
+            // rename keeps the sync bookkeeping right; updatedAt becomes 1 ms after the end time.
             if (title != null) activities.rename(id, title, now = endedAtMillis)
         }
         saveBestEfforts(id, saved)
@@ -297,8 +297,8 @@ class ActivityRepository(
 
     fun failedCount(userId: String): Flow<Int> = activities.failedCount(userId)
 
-    override suspend fun markSynced(id: String, sentUpdatedAt: Long) {
-        activities.markSynced(id, sentUpdatedAt)
+    override suspend fun markSynced(id: String, sentUpdatedAt: Long, storedUpdatedAt: Long) {
+        activities.markSynced(id, sentUpdatedAt, storedUpdatedAt)
     }
 
     /**
